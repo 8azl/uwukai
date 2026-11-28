@@ -1,3 +1,6 @@
+-- fzaksd 
+
+
 if getgenv().Uwukai and getgenv().Uwukai.Unload then
 	getgenv().Uwukai:Unload()
 end
@@ -10,7 +13,6 @@ local HttpService = cloneref(game:GetService("HttpService"))
 local TweenService = cloneref(game:GetService("TweenService"))
 local GuiService = cloneref(game:GetService("GuiService"))
 local MarketplaceService = cloneref(game:GetService("MarketplaceService"))
-local ContentProvider = cloneref(game:GetService("ContentProvider"))
 local Stats = cloneref(game:GetService("Stats"))
 local TextService = cloneref(game:GetService("TextService"))
 local LocalPlayer = Players.LocalPlayer
@@ -161,31 +163,31 @@ Library.WindowWidth = 800
 Library.WindowHeight = 500
 Library.SidebarWidth = 210
 Library.Theme = {
-	Background = Color3.fromRGB(19, 19, 20),
+	Background = Color3.fromRGB(19, 19, 19),
 	Sidebar = Color3.fromRGB(20, 20, 20),
-	Section = Color3.fromRGB(23, 23, 26),
-	Element = Color3.fromRGB(30, 30, 36),
-	ElementAlt = Color3.fromRGB(27, 27, 32),
-	Selected = Color3.fromRGB(25, 24, 26),
-	Line = Color3.fromRGB(29, 29, 37),
+	Section = Color3.fromRGB(24, 24, 24),
+	Element = Color3.fromRGB(32, 32, 32),
+	ElementAlt = Color3.fromRGB(28, 28, 28),
+	Selected = Color3.fromRGB(25, 25, 25),
+	Line = Color3.fromRGB(31, 31, 31),
 	Text = Color3.fromRGB(255, 255, 255),
-	DimText = Color3.fromRGB(84, 86, 101),
-	Accent = Color3.fromRGB(134, 134, 255),
-	Ripple = Color3.fromRGB(146, 146, 255)
+	DimText = Color3.fromRGB(90, 90, 90),
+	Accent = Color3.fromRGB(244, 244, 244),
+	Ripple = Color3.fromRGB(255, 255, 255)
 }
 Library.Presets = {
 	Uwukai = {
-		Background = Color3.fromRGB(19, 19, 20),
+		Background = Color3.fromRGB(19, 19, 19),
 		Sidebar = Color3.fromRGB(20, 20, 20),
-		Section = Color3.fromRGB(23, 23, 26),
-		Element = Color3.fromRGB(30, 30, 36),
-		ElementAlt = Color3.fromRGB(27, 27, 32),
-		Selected = Color3.fromRGB(25, 24, 26),
-		Line = Color3.fromRGB(29, 29, 37),
+		Section = Color3.fromRGB(24, 24, 24),
+		Element = Color3.fromRGB(32, 32, 32),
+		ElementAlt = Color3.fromRGB(28, 28, 28),
+		Selected = Color3.fromRGB(25, 25, 25),
+		Line = Color3.fromRGB(31, 31, 31),
 		Text = Color3.fromRGB(255, 255, 255),
-		DimText = Color3.fromRGB(84, 86, 101),
-		Accent = Color3.fromRGB(134, 134, 255),
-		Ripple = Color3.fromRGB(146, 146, 255)
+		DimText = Color3.fromRGB(90, 90, 90),
+		Accent = Color3.fromRGB(244, 244, 244),
+		Ripple = Color3.fromRGB(255, 255, 255)
 	},
 	Crimson = {
 		Background = Color3.fromRGB(20, 17, 18),
@@ -262,7 +264,7 @@ Library.ThemeKeys = {
 local function refreshDerivedColors()
 	local theme = Library.Theme
 
-	theme.AccentDark = theme.Accent:Lerp(Color3.new(0, 0, 0), 0.35)
+	theme.AccentDark = theme.Accent
 	theme.CheckColor = Color3.new(0, 0, 0)
 end
 
@@ -281,7 +283,7 @@ Library.TouchButtons = {}
 Library.TouchShields = {}
 Library.SearchIndex = {}
 Library.Keybinds = {}
-Library.MenuKeybind = Enum.KeyCode.RightControl
+Library.MenuKeybind = Enum.KeyCode.Insert
 Library.UserScale = 1
 Library.Silent = false
 Library.NotifsHidden = false
@@ -1268,10 +1270,10 @@ local function newCheckbox(parent, position, zIndex)
 end
 local SwitchWidth = IsMobile and 44 or 36
 local SwitchHeight = IsMobile and 26 or 20
-local SwitchOff = Color3.fromRGB(48, 48, 54)
-local SwitchOn = Color3.fromRGB(244, 244, 245)
-local KnobOff = Color3.fromRGB(176, 176, 184)
-local KnobOn = Color3.fromRGB(14, 14, 16)
+local SwitchOff = Color3.fromRGB(48, 48, 48)
+local SwitchOn = Color3.fromRGB(244, 244, 244)
+local KnobOff = Color3.fromRGB(176, 176, 176)
+local KnobOn = Color3.fromRGB(14, 14, 14)
 
 local function newSwitch(parent, position, zIndex)
 	local knobSize = SwitchHeight - 4
@@ -4096,6 +4098,71 @@ function Library:Window(options, ...)
 		Y = 97
 	})
 
+	local footerY = Library.WindowHeight - 58
+
+	items.Profile = newFrame({
+		Parent = items.TabsHolder.Instance,
+		Visible = false,
+		Transparency = 1,
+		Pos = UDim2.fromOffset(0, footerY),
+		Size = UDim2.new(1, 0, 0, 58),
+		Z = 3
+	})
+	newFrame({
+		Parent = items.Profile.Instance,
+		Size = UDim2.new(1, 0, 0, 1),
+		Color = "Line",
+		Z = 4
+	})
+	items.ProfileAvatar = Library:Create("ImageLabel", {
+		Parent = items.Profile.Instance,
+		Name = "\0",
+		BackgroundColor3 = Library.Theme.Element,
+		ImageTransparency = 0,
+		Position = UDim2.fromOffset(15, 13),
+		Size = UDim2.fromOffset(32, 32),
+		ZIndex = 4,
+		BorderSizePixel = 0,
+		Image = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=48&h=48"
+	}):AddToTheme({
+		BackgroundColor3 = "Element"
+	})
+	addCorner(items.ProfileAvatar)
+	items.ProfileName = newLabel({
+		Parent = items.Profile.Instance,
+		Text = LocalPlayer.DisplayName,
+		TextSize = 14,
+		Pos = UDim2.fromOffset(57, 13),
+		Size = UDim2.new(1, -72, 0, 16),
+		Truncate = true,
+		Z = 4
+	})
+	items.ProfileGame = newLabel({
+		Parent = items.Profile.Instance,
+		Text = "Roblox",
+		TextSize = 12,
+		Pos = UDim2.fromOffset(57, 31),
+		Size = UDim2.new(1, -72, 0, 14),
+		Color = "DimText",
+		Truncate = true,
+		Z = 4
+	})
+	Library:Thread(function()
+		local ok, info = pcall(function()
+			return MarketplaceService:GetProductInfo(game.PlaceId)
+		end)
+
+		if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+			items.ProfileGame.Instance.Text = info.Name
+		end
+	end)
+	items.ProfileHit = newHitbox(items.Profile.Instance, 6)
+	table.insert(window.SidebarOrder, {
+		Object = items.Profile,
+		X = 0,
+		Y = footerY
+	})
+
 	local function newHeaderButton(x, icon)
 		local button = newFrame({
 			Parent = items.MainFrame.Instance,
@@ -4125,14 +4192,7 @@ function Library:Window(options, ...)
 	items.ConfigsButton = configsButton
 	items.ConfigsHit = configsHit
 
-	local settingsButton, settingsHit = newHeaderButton(Library.WindowWidth - 50, "10734950309")
-
-	items.SettingsButton = settingsButton
-	items.SettingsHit = settingsHit
-
 	if IsMobile then
-		items.SettingsButton.Instance.Position = UDim2.fromOffset(Library.WindowWidth - 90, 15)
-
 		local closeButton, closeHit = newHeaderButton(Library.WindowWidth - 50, "10747384394")
 
 		items.CloseButton = closeButton
@@ -4298,7 +4358,7 @@ function Library:Window(options, ...)
 			return
 		end
 
-		if input.KeyCode == Library.MenuKeybind then
+		if input.KeyCode == Library.MenuKeybind and not Library.MenuKeyListening then
 			window:SetOpen(not window.IsOpen)
 		end
 	end)
@@ -5278,60 +5338,19 @@ function Library:Window(options, ...)
 	local settingsFrame = newFrame({
 		Parent = Library.UnusedHolder.Instance,
 		Visible = false,
-		Size = UDim2.fromOffset(220, 232),
+		Size = UDim2.fromOffset(220, 212),
 		Color = "Section",
 		Round = 10,
 		Z = 45
 	})
 	local settingsPopup = newPopup(settingsFrame, 45, function(offset)
-		return belowAnchor(function()
-			return items.SettingsButton.Instance
-		end, offset, true, 220)
-	end, function()
-		return items.SettingsButton.Instance
-	end)
-	local avatar = Library:Create("ImageLabel", {
-		Parent = settingsFrame.Instance,
-		Name = "\0",
-		BackgroundTransparency = 1,
-		Position = UDim2.fromOffset(12, 12),
-		Size = UDim2.fromOffset(35, 35),
-		ZIndex = 46,
-		BorderSizePixel = 0,
-		Image = "rbxthumb://type=AvatarHeadShot&id=" .. LocalPlayer.UserId .. "&w=48&h=48"
-	})
+		local anchor = items.Profile.Instance
+		local screenScale = Library:GetScreenScale()
 
-	addCorner(avatar)
-	Library:Thread(function()
-		pcall(function()
-			ContentProvider:PreloadAsync({ avatar.Instance })
-		end)
+		return UDim2.fromOffset(anchor.AbsolutePosition.X / screenScale + 8, (anchor.AbsolutePosition.Y + InsetY) / screenScale - settingsFrame.Instance.Size.Y.Offset - 14 + (offset or 0))
+	end, function()
+		return items.Profile.Instance
 	end)
-	newLabel({
-		Parent = settingsFrame.Instance,
-		Text = LocalPlayer.DisplayName,
-		Pos = UDim2.fromOffset(58, 13),
-		Size = UDim2.fromOffset(150, 16),
-		Truncate = true,
-		Z = 46
-	})
-	newLabel({
-		Parent = settingsFrame.Instance,
-		Text = "@" .. LocalPlayer.Name,
-		TextSize = 12,
-		Pos = UDim2.fromOffset(58, 31),
-		Size = UDim2.fromOffset(150, 14),
-		Color = "DimText",
-		Truncate = true,
-		Z = 46
-	})
-	newFrame({
-		Parent = settingsFrame.Instance,
-		Pos = UDim2.fromOffset(10, 58),
-		Size = UDim2.fromOffset(200, 1),
-		Color = "Line",
-		Z = 46
-	})
 
 	local function newSettingsRow(offsetY, icon, text)
 		local settingsRow = newFrame({
@@ -5361,7 +5380,7 @@ function Library:Window(options, ...)
 		return settingsRow
 	end
 
-	local scaleRow = newSettingsRow(66, "10734951038", "Menu Scale")
+	local scaleRow = newSettingsRow(10, "10734951038", "Menu Scale")
 	local scaleArrow = newImage({
 		Parent = scaleRow.Instance,
 		Icon = "115907894584787",
@@ -5418,7 +5437,7 @@ function Library:Window(options, ...)
 		scalePopup:SetOpen(not scalePopup.IsOpen)
 	end)
 
-	local styleRow = newSettingsRow(98, "10734898756", "Style")
+	local styleRow = newSettingsRow(42, "10734898756", "Style")
 	local styleArrow = newImage({
 		Parent = styleRow.Instance,
 		Icon = "115907894584787",
@@ -5461,7 +5480,80 @@ function Library:Window(options, ...)
 		stylePopup:SetOpen(not stylePopup.IsOpen)
 	end)
 
-	local watermarkRow = newSettingsRow(130, "10723433811", "Hide Watermark")
+	local menuKeyRow = newSettingsRow(74, "panel-left", "UI Toggle")
+	local menuKeyBox = newFrame({
+		Parent = menuKeyRow.Instance,
+		Anchor = Vector2.new(1, 0.5),
+		Pos = UDim2.new(1, 0, 0.5, 0),
+		Size = UDim2.fromOffset(76, 22),
+		Color = "Element",
+		Round = 5,
+		Clips = true,
+		Z = 47
+	})
+	local menuKeyLabel = newLabel({
+		Parent = menuKeyBox.Instance,
+		Text = Library.MenuKeybind.Name,
+		TextSize = 13,
+		Size = UDim2.new(1, 0, 1, 0),
+		Align = Enum.TextXAlignment.Center,
+		Truncate = true,
+		Z = 48
+	})
+	local menuKeyStamp = 0
+
+	local function setMenuKey(key)
+		Library.MenuKeybind = key
+		Library.Flags.UIToggle = {
+			Key = key.Name,
+			KeyType = "KeyCode"
+		}
+		menuKeyLabel.Instance.Text = key.Name
+	end
+
+	setMenuKey(Library.MenuKeybind)
+	Library.SetFlags.UIToggle = function(data)
+		if type(data) ~= "table" then
+			return
+		end
+
+		local ok, key = pcall(function()
+			return Enum.KeyCode[data.Key]
+		end)
+
+		if ok and key then
+			setMenuKey(key)
+		end
+	end
+	Library.SetMenuKeybind = function(self, key)
+		setMenuKey(key)
+	end
+	newHitbox(menuKeyRow.Instance, 49):Connect("MouseButton1Down", function()
+		Library.MenuKeyListening = true
+		menuKeyStamp = os.clock()
+		menuKeyLabel.Instance.Text = "..."
+	end)
+	Library:Connect(UserInputService.InputBegan, function(input)
+		if not Library.MenuKeyListening or os.clock() - menuKeyStamp < 0.1 then
+			return
+		end
+
+		if input.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+
+		if input.KeyCode ~= Enum.KeyCode.Escape and input.KeyCode ~= Enum.KeyCode.Backspace and input.KeyCode ~= Enum.KeyCode.Unknown then
+			setMenuKey(input.KeyCode)
+		else
+			menuKeyLabel.Instance.Text = Library.MenuKeybind.Name
+		end
+
+		task.defer(function()
+			Library.MenuKeyListening = false
+		end)
+	end)
+
+	local watermarkRow = newSettingsRow(106, "10723433811", "Hide Watermark")
 	local watermarkCheckbox = newCheckbox(watermarkRow.Instance, UDim2.new(1, -22, 0, 6), 47)
 
 	watermarkCheckbox:SetVisual(Library.WatermarkHidden, true)
@@ -5474,7 +5566,7 @@ function Library:Window(options, ...)
 		end
 	end)
 
-	local notifsRow = newSettingsRow(162, "bell-off", "Hide Notifications")
+	local notifsRow = newSettingsRow(138, "bell-off", "Hide Notifications")
 	local notifsCheckbox = newCheckbox(notifsRow.Instance, UDim2.new(1, -22, 0, 6), 47)
 
 	notifsCheckbox:SetVisual(Library.NotifsHidden, true)
@@ -5483,7 +5575,7 @@ function Library:Window(options, ...)
 		notifsCheckbox:SetVisual(Library.NotifsHidden)
 	end)
 
-	local keybindsRow = newSettingsRow(194, "keyboard", "Hide Keybind List")
+	local keybindsRow = newSettingsRow(170, "keyboard", "Hide Keybind List")
 	local keybindsCheckbox = newCheckbox(keybindsRow.Instance, UDim2.new(1, -22, 0, 6), 47)
 
 	keybindsCheckbox:SetVisual(Library.KeybindsHidden, true)
@@ -5503,7 +5595,7 @@ function Library:Window(options, ...)
 			end
 		end
 	end)
-	items.SettingsHit:Connect("MouseButton1Down", function()
+	items.ProfileHit:Connect("MouseButton1Down", function()
 		settingsPopup:SetOpen(not settingsPopup.IsOpen)
 	end)
 	window.Watermark = function()
@@ -5707,8 +5799,7 @@ function Library:Window(options, ...)
 		task.delay(0.25, function()
 			for _, v in {
 				items.ConfigsButton,
-				items.Changer,
-				items.SettingsButton
+				items.Changer
 			} do
 				v:FadeDescendants(true)
 			end
