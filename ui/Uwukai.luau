@@ -1,7 +1,4 @@
--- fzaksd 
-
-
-if getgenv().Uwukai and getgenv().Uwukai.Unload then
+ if getgenv().Uwukai and getgenv().Uwukai.Unload then
 	getgenv().Uwukai:Unload()
 end
 
@@ -3975,7 +3972,7 @@ function Library:Window(options, ...)
 		CurrentSub = nil,
 		SidebarOrder = {},
 		TabCount = 0,
-		SidebarY = 112,
+		SidebarY = 0,
 		CurrentCategory = nil,
 		IsOpen = true,
 		Debounce = false,
@@ -4162,6 +4159,54 @@ function Library:Window(options, ...)
 		X = 0,
 		Y = footerY
 	})
+
+	local tabListTop = 112
+
+	items.TabList = newScroll({
+		Parent = items.TabsHolder.Instance,
+		Pos = UDim2.fromOffset(0, tabListTop),
+		Size = UDim2.new(1, 0, 0, footerY - tabListTop),
+		Z = 3
+	})
+	items.TabList.Instance.ScrollingDirection = Enum.ScrollingDirection.Y
+	items.TabList.Instance.ScrollBarThickness = 2
+	items.TabList.Instance.ScrollBarImageColor3 = Library.Theme.Line
+	items.TabList:AddToTheme({
+		ScrollBarImageColor3 = "Line"
+	})
+
+	local function layoutSidebar()
+		local height = items.MainFrame.Instance.Size.Y.Offset
+
+		if height <= 0 then
+			height = Library.WindowHeight
+		end
+
+		local nextFooterY = height - 58
+
+		items.Profile.Instance.Position = UDim2.fromOffset(0, nextFooterY)
+
+		for _, v in window.SidebarOrder do
+			if v.Object == items.Profile then
+				v.Y = nextFooterY
+			end
+		end
+
+		local view = math.max(0, nextFooterY - tabListTop)
+
+		items.TabList.Instance.Position = UDim2.fromOffset(0, tabListTop)
+		items.TabList.Instance.Size = UDim2.new(1, 0, 0, view)
+		items.TabList.Instance.CanvasSize = UDim2.fromOffset(0, window.SidebarY)
+
+		local maxScroll = math.max(0, window.SidebarY - view)
+		local current = items.TabList.Instance.CanvasPosition
+
+		if current.Y > maxScroll then
+			items.TabList.Instance.CanvasPosition = Vector2.new(current.X, maxScroll)
+		end
+	end
+
+	Library:Connect(items.MainFrame.Instance:GetPropertyChangedSignal("Size"), layoutSidebar)
 
 	local function newHeaderButton(x, icon)
 		local button = newFrame({
@@ -5826,7 +5871,7 @@ function Library:Window(options, ...)
 
 		local y = window.SidebarY + (window.TabCount > 0 and 6 or 0)
 		local header = newLabel({
-			Parent = items.TabsHolder.Instance,
+			Parent = items.TabList.Instance,
 			Text = string.upper(tostring(name)),
 			TextSize = 12,
 			Pos = UDim2.fromOffset(15, y),
@@ -5843,6 +5888,7 @@ function Library:Window(options, ...)
 			X = 15,
 			Y = y
 		})
+		layoutSidebar()
 
 		return header
 	end
@@ -5865,7 +5911,7 @@ function Library:Window(options, ...)
 		window.TabCount += 1
 
 		local tabFrame = newFrame({
-			Parent = items.TabsHolder.Instance,
+			Parent = items.TabList.Instance,
 			Visible = window.IntroPlayed,
 			Transparency = 1,
 			Pos = UDim2.fromOffset(0, tabY),
@@ -5909,6 +5955,7 @@ function Library:Window(options, ...)
 			X = 0,
 			Y = tabY
 		})
+		layoutSidebar()
 
 		local function setVisuals(selected, instant)
 			tab.Selected = selected
