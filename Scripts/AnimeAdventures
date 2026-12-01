@@ -1,0 +1,2001 @@
+local Library
+do
+	local src
+	if isfile and isfile("uwukai/ui/Uwukai.luau") then
+		local ok, data = pcall(readfile, "uwukai/ui/Uwukai.luau")
+		if ok and type(data) == "string" and data ~= "" then
+			src = data
+		end
+	end
+	if not src then
+		src = game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/ui/Uwukai.luau")
+	end
+	Library = loadstring(src)()
+end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local CollectionService = game:GetService("CollectionService")
+local VirtualUser = game:GetService("VirtualUser")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+	task.wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local Flags = Library.Flags
+local SetFlags = Library.SetFlags
+local LOADER = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/Uwukz"))()'
+local SETTINGS = "uwukai/AnimeAdventures.json"
+local ZONES = { Spawn = { 0.06, 0.4 }, Middle = { 0.3, 0.7 }, Base = { 0.6, 0.94 } }
+local TARGETS = { "First", "Last", "Strongest", "Weakest", "Closest", "Farthest", "Flying", "Soaring" }
+
+local Core = {}
+local U = {}
+local Run = { Alive = true, Connections = {}, Round = 0, Seen = {} }
+local Field = {}
+local Squad = {}
+local Match = {}
+local Gate = {}
+local Pull = {}
+local Bonus = {}
+local Misc = {}
+local Tape = {}
+local Hook = { Live = {} }
+
+do
+	local Env = getgenv and getgenv() or {}
+	local old = Env.UwukaiAnimeAdventures
+	if type(old) == "table" and type(old.Stop) == "function" then
+		pcall(old.Stop)
+	end
+	Env.UwukaiAnimeAdventures = Run
+end
+
+do
+	function Run.Stop()
+		Run.Alive = false
+		for _, connection in Run.Connections do
+			pcall(function()
+				connection:Disconnect()
+			end)
+		end
+		table.clear(Run.Connections)
+		Hook.Probe = nil
+		for _, target in Hook.Live do
+			pcall(restorefunction, target)
+		end
+		table.clear(Hook.Live)
+	end
+
+	function U.connect(signal, fn)
+		local connection = signal:Connect(function(...)
+			local ok, err = pcall(fn, ...)
+			if not ok then
+				warn("[uwukai] " .. tostring(err))
+			end
+		end)
+		table.insert(Run.Connections, connection)
+		return connection
+	end
+
+	function U.loop(fn)
+		Library:Thread(function()
+			while Run.Alive do
+				local ok, delay = pcall(fn)
+				if not ok then
+					warn("[uwukai] " .. tostring(delay))
+					delay = 2
+				end
+				task.wait(tonumber(delay) or 1)
+			end
+		end)
+	end
+
+	function U.notify(text)
+		pcall(function()
+			Library:Notification({ Name = "uwukai", Description = tostring(text), Duration = 4 })
+		end)
+	end
+
+	function U.child(parent, ...)
+		local node = parent
+		for _, name in { ... } do
+			node = node and node:FindFirstChild(name)
+		end
+		return node
+	end
+
+	function U.value(parent, ...)
+		local node = U.child(parent, ...)
+		if node and node:IsA("ValueBase") then
+			return node.Value
+		end
+		return nil
+	end
+
+	function U.set(list)
+		local out = {}
+		if type(list) == "table" then
+			for _, v in list do
+				out[tostring(v)] = true
+			end
+		end
+		return out
+	end
+
+	function U.call(name, ...)
+		local endpoints = Core.client("EndpointsClient")
+		local folder = U.child(ReplicatedStorage, "endpoints", "client_to_server")
+		if not (endpoints and folder and folder:FindFirstChild(name)) then
+			return nil
+		end
+		local ok, result = pcall(endpoints.invoke_server, name, ...)
+		return ok and result or nil
+	end
+
+	function U.listen(name, fn)
+		Library:Thread(function()
+			local started = os.clock()
+			while Run.Alive do
+				local folder = U.child(ReplicatedStorage, "endpoints", "server_to_client")
+				local remote = folder and folder:FindFirstChild(name)
+				if remote then
+					U.connect(remote.OnClientEvent, fn)
+					return
+				end
+				if os.clock() - started > 120 then
+					return
+				end
+				task.wait(1)
+			end
+		end)
+	end
+
+	function U.once(key, gap)
+		local now = os.clock()
+		if (Run.Seen[key] or 0) > now then
+			return false
+		end
+		Run.Seen[key] = now + gap
+		return true
+	end
+end
+
+do
+	local cache = {}
+
+	function Core.loader()
+		if Core.Loader then
+			return Core.Loader
+		end
+		local module = U.child(ReplicatedStorage, "src", "Loader")
+		if not module then
+			return nil
+		end
+		local ok, loader = pcall(require, module)
+		if ok and type(loader) == "table" then
+			Core.Loader = loader
+		end
+		return Core.Loader
+	end
+
+	local function grab(kind, name)
+		local key = kind .. ":" .. name
+		if cache[key] then
+			return cache[key]
+		end
+		local loader = Core.loader()
+		local fn = loader and loader[kind]
+		if type(fn) ~= "function" then
+			return nil
+		end
+		local ok, mod = pcall(fn, nil, name)
+		if ok and type(mod) == "table" then
+			cache[key] = mod
+			return mod
+		end
+		return nil
+	end
+
+	function Core.data(name)
+		return grab("load_data", name)
+	end
+
+	function Core.core(name)
+		return grab("load_core_service", name)
+	end
+
+	function Core.client(name)
+		return grab("load_client_service", name)
+	end
+
+	function Core.session()
+		local endpoints = Core.client("EndpointsClient")
+		return endpoints and endpoints.session
+	end
+
+	function Core.lobby()
+		local loader = Core.loader()
+		if loader and loader.IsLobby ~= nil then
+			return loader.IsLobby and true or false
+		end
+		return workspace:FindFirstChild("_LOBBIES") ~= nil
+	end
+
+	function Core.level()
+		local loader = Core.loader()
+		return loader and loader.LevelData
+	end
+
+	function Core.stat(name)
+		return U.value(LocalPlayer, "_stats", name)
+	end
+
+	function Core.try(mod, fn, ...)
+		if type(mod) ~= "table" or type(mod[fn]) ~= "function" then
+			return false, nil
+		end
+		local ok, a, b, c, d = pcall(mod[fn], ...)
+		if not ok then
+			return false, nil
+		end
+		return true, a, b, c, d
+	end
+
+	function Core.wave()
+		return tonumber(U.value(workspace, "_wave_num")) or 0
+	end
+
+	function Core.started()
+		return U.value(workspace, "_DATA", "GameStarted") == true
+	end
+
+	function Core.finished()
+		return U.value(workspace, "_DATA", "GameFinished") == true
+	end
+
+	function Core.inMatch()
+		return not Core.lobby() and workspace:FindFirstChild("_DATA") ~= nil
+	end
+
+	function Core.follower()
+		local party = LocalPlayer:GetAttribute("PartyId")
+		if party == nil or party == "" then
+			return false
+		end
+		return tonumber(LocalPlayer:GetAttribute("PartyOwnerId")) ~= LocalPlayer.UserId
+	end
+end
+
+do
+	function Hook.patch(mod, key, build)
+		local target = type(mod) == "table" and mod[key]
+		if type(target) ~= "function" or type(hookfunction) ~= "function" then
+			return false
+		end
+		local original
+		original = hookfunction(target, build(function(...)
+			return original(...)
+		end))
+		table.insert(Hook.Live, target)
+		return true
+	end
+
+	function Hook.install()
+		if Hook.Done then
+			return Hook.Ready
+		end
+		local endpoints = Core.client("EndpointsClient")
+		if not (endpoints and type(checkcaller) == "function") then
+			return false
+		end
+		Hook.Done = true
+		local call = Hook.patch(endpoints, "invoke_server", function(original)
+			return function(name, ...)
+				local result = table.pack(original(name, ...))
+				if not checkcaller() then
+					pcall(Tape.capture, name, result[1], ...)
+				end
+				return table.unpack(result, 1, result.n)
+			end
+		end)
+		local ray = Hook.patch(Core.core("PlacementCore"), "raycast", function(original)
+			return function(origin, direction, ...)
+				if Hook.Probe and not checkcaller() then
+					return original(Hook.Probe + Vector3.new(0, 60, 0), Vector3.new(0, -120, 0))
+				end
+				return original(origin, direction, ...)
+			end
+		end)
+		local pointer = Hook.patch(Core.client("InputServiceClient"), "get_pointer_position", function(original)
+			return function(...)
+				if Hook.Probe and not checkcaller() then
+					return Vector2.zero
+				end
+				return original(...)
+			end
+		end)
+		Hook.Ready = call and ray and pointer
+		return Hook.Ready
+	end
+end
+
+do
+	local function flat(v)
+		return Vector3.new(v.X, 0, v.Z)
+	end
+
+	function Field.lanes()
+		local paths = Core.core("PathService")
+		local pve = U.child(workspace, "_BASES", "pve")
+		local cache = paths and pve and paths.PATH_CACHE and paths.PATH_CACHE[pve]
+		local out = {}
+		if type(cache) ~= "table" then
+			return out
+		end
+		local hidden = paths.HIDDEN_MOCK_LANES or {}
+		local closed = {}
+		local data = workspace:FindFirstChild("_DATA")
+		local attr = data and data:GetAttribute("closed_lanes")
+		if type(attr) == "string" and attr ~= "" then
+			closed = U.set(string.split(attr, ","))
+		end
+		for lane, info in cache do
+			local name = typeof(lane) == "Instance" and lane.Name or tostring(lane)
+			if not hidden[name] and not closed[name] and type(info) == "table" and type(info.points) == "table" and #info.points >= 2 then
+				local points, length = {}, 0
+				for i, point in info.points do
+					local pos = point.position
+					if i > 1 then
+						length += (pos - points[#points].pos).Magnitude
+					end
+					table.insert(points, { pos = pos, at = length })
+				end
+				if length > 0 then
+					table.insert(out, { name = name, points = points, length = length })
+				end
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.name < b.name
+		end)
+		return out
+	end
+
+	function Field.along(lane, distance)
+		local points = lane.points
+		for i = 1, #points - 1 do
+			local a, b = points[i], points[i + 1]
+			if distance <= b.at or i == #points - 1 then
+				local seg = b.pos - a.pos
+				local span = b.at - a.at
+				local t = span > 0 and math.clamp((distance - a.at) / span, 0, 1) or 0
+				local dir = flat(seg)
+				if dir.Magnitude < 1e-3 then
+					dir = Vector3.new(0, 0, 1)
+				end
+				return a.pos + seg * t, dir.Unit
+			end
+		end
+		return points[#points].pos, Vector3.new(0, 0, 1)
+	end
+
+	function Field.spots(zone, gap, road)
+		local band = ZONES[zone] or ZONES.Middle
+		local out = {}
+		for _, lane in Field.lanes() do
+			local from, to = lane.length * band[1], lane.length * band[2]
+			local mid = (from + to) / 2
+			local d = from
+			while d <= to do
+				local pos, dir = Field.along(lane, d)
+				local side = Vector3.new(-dir.Z, 0, dir.X)
+				local rank = math.abs(d - mid)
+				if road then
+					table.insert(out, { pos = pos, dir = dir, rank = rank })
+				else
+					for ring = 0, 3 do
+						local off = gap + ring * 2.5
+						table.insert(out, { pos = pos + side * off, dir = -side, rank = rank + ring * 4 })
+						table.insert(out, { pos = pos - side * off, dir = side, rank = rank + ring * 4 + 0.5 })
+					end
+				end
+				d += 3
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.rank < b.rank
+		end)
+		return out
+	end
+
+	function Field.hills(zone)
+		local placement = Core.core("PlacementCore")
+		local folder = placement and placement.HillRaycastParts
+		local out = {}
+		if typeof(folder) ~= "Instance" then
+			return out
+		end
+		local band = ZONES[zone] or ZONES.Middle
+		local marks = {}
+		for _, lane in Field.lanes() do
+			local d = lane.length * band[1]
+			while d <= lane.length * band[2] do
+				table.insert(marks, (Field.along(lane, d)))
+				d += 3
+			end
+		end
+		if #marks == 0 then
+			return out
+		end
+		for _, part in folder:GetDescendants() do
+			if part:IsA("BasePart") then
+				local size = part.Size
+				local step = math.max(3, math.sqrt(size.X * size.Z / 300))
+				local x = -size.X / 2 + 1
+				while x <= size.X / 2 - 1 do
+					local z = -size.Z / 2 + 1
+					while z <= size.Z / 2 - 1 do
+						local pos = part.CFrame:PointToWorldSpace(Vector3.new(x, size.Y / 2, z))
+						local best, near = math.huge, nil
+						for _, mark in marks do
+							local dist = flat(mark - pos).Magnitude
+							if dist < best then
+								best, near = dist, mark
+							end
+						end
+						table.insert(out, { pos = pos, dir = flat(near - pos), rank = best })
+						z += step
+					end
+					x += step
+				end
+			end
+		end
+		table.sort(out, function(a, b)
+			return a.rank < b.rank
+		end)
+		return out
+	end
+
+
+	function Field.crowded(point)
+		for _, name in { "_UNITS", "_DEAD_UNITS" } do
+			local folder = workspace:FindFirstChild(name)
+			if folder then
+				for _, unit in folder:GetChildren() do
+					local box = unit:FindFirstChild("_hitbox")
+					if box and box:IsA("BasePart") and CollectionService:HasTag(unit, "player_units") then
+						local radius = box.Size.Z / 2
+						if math.abs(box.Position.Y - point.Y) < 10 and flat(box.Position - point).Magnitude < radius + 0.35 then
+							return true
+						end
+					end
+				end
+			end
+		end
+		for _, mark in Run.Recent or {} do
+			if os.clock() < mark.expires and flat(mark.pos - point).Magnitude < 2.5 then
+				return true
+			end
+		end
+		return false
+	end
+
+
+	function Field.find(info)
+		local lists = {}
+		if not info.hill_unit then
+			table.insert(lists, Field.spots(Flags.PlaceZone, tonumber(Flags.PlaceGap) or 5, info.road_unit))
+		end
+		if info.hill_unit or info.hybrid_placement then
+			table.insert(lists, Field.hills(Flags.PlaceZone))
+		end
+		local out = {}
+		for _, list in lists do
+			for _, spot in list do
+				if not Field.crowded(spot.pos) then
+					table.insert(out, spot)
+				end
+			end
+		end
+		return out
+	end
+end
+
+do
+	function Squad.mine()
+		local folder = workspace:FindFirstChild("_UNITS")
+		local out = {}
+		if not folder then
+			return out
+		end
+		for _, unit in CollectionService:GetTagged("player_units:" .. tostring(LocalPlayer.UserId)) do
+			if unit.Parent == folder and unit:FindFirstChild("_stats") and not CollectionService:HasTag(unit, "dying_units") then
+				table.insert(out, unit)
+			end
+		end
+		return out
+	end
+
+	function Squad.full(info)
+		local Units = Core.data("Units")
+		local def = Units and Units[info.unit_id]
+		if def and def.spawn_cap == math.huge then
+			local n = 0
+			for _, unit in Squad.mine() do
+				if U.value(unit, "_stats", "id") == def.id then
+					n += 1
+				end
+			end
+			if n >= 6 then
+				return true
+			end
+		end
+		local gui = Core.client("GUIService")
+		local panel = gui and gui.units_spawn_ui
+		if panel and type(panel.get_placement_counts) == "function" then
+			local ok, count, _, _, full = pcall(panel.get_placement_counts, panel, info)
+			if ok and count ~= nil then
+				return full and true or false
+			end
+		end
+		if not def then
+			return true
+		end
+		local traits = Core.core("TraitServiceCore")
+		local okTrait, unique = Core.try(traits, "has_trait", info, "unique")
+		local level = Core.level()
+		if level and level._randomequippedmode then
+			local n = 0
+			for _, unit in Squad.mine() do
+				if CollectionService:HasTag(unit, "nonminion_units") then
+					n += 1
+				end
+			end
+			return n >= 20
+		end
+		local family = { [info.unit_id] = true }
+		if def.evolved then
+			family[def.evolved.from] = true
+		end
+		if def.evolve and def.evolve.evolve_unit then
+			family[def.evolve.evolve_unit] = true
+		end
+		local n = 0
+		for _, unit in Squad.mine() do
+			local other = Units[U.value(unit, "_stats", "id")]
+			if other and (family[other.id] or (other.evolved and family[other.evolved.from]) or (other.evolve and other.evolve.evolve_unit and family[other.evolve.evolve_unit]) or (def._placement_group ~= nil and other._placement_group == def._placement_group)) then
+				n += 1
+			end
+		end
+		if okTrait and unique then
+			return n > 0
+		end
+		return n >= (def.spawn_cap or 5)
+	end
+
+	function Squad.cost(info)
+		local session = Core.session()
+		local Units = Core.data("Units")
+		local def = Units and Units[info.unit_id]
+		if not (session and session.collection and def) then
+			return nil
+		end
+		local ok, data = pcall(session.collection.get_upgraded_unit_data, session.collection, def.id)
+		if not ok or type(data) ~= "table" or not data.cost then
+			return nil
+		end
+		local okMul, mul = Core.try(Core.core("UnitServiceCore"), "calculate_spawn_cost_multiplier", session, info)
+		if not okMul or type(mul) ~= "number" then
+			return nil
+		end
+		return math.ceil(data.cost * mul)
+	end
+
+	function Squad.cooling(uuid)
+		local session = Core.session()
+		if not (session and session.collection) then
+			return true
+		end
+		local ok, cooling = pcall(session.collection.is_unit_on_cooldown, session.collection, uuid)
+		return not ok or cooling and true or false
+	end
+
+	function Squad.drop(uuid, spots)
+		local placer = Core.client("PlacementServiceClient")
+		if not (placer and Hook.install() and type(placer.register_placement_action) == "function") then
+			if U.once("nohook", 30) then
+				U.notify("Auto Place needs hookfunction")
+			end
+			return nil
+		end
+		local count = #Squad.mine()
+		local spot
+		Run.Recent = Run.Recent or {}
+		pcall(function()
+			placer.register_placement_action("place_unit", { equipped_unit_uuid = uuid })
+			for i = 1, math.min(#spots, 24) do
+				if not (placer.model and Run.Alive) then
+					return
+				end
+				Hook.Probe = spots[i].pos
+				RunService.RenderStepped:Wait()
+				RunService.RenderStepped:Wait()
+				if placer.can_place and placer.p and placer.equipped_unit_uuid == uuid then
+					spot = placer.p
+					placer.on_place()
+					return
+				end
+				table.insert(Run.Recent, { pos = spots[i].pos, expires = os.clock() + 15 })
+			end
+		end)
+		Hook.Probe = nil
+		if not spot then
+			pcall(placer.cleanup_placement)
+			return nil
+		end
+		local started = os.clock()
+		while os.clock() - started < 2 and #Squad.mine() <= count do
+			task.wait(0.05)
+		end
+		if #Squad.mine() <= count then
+			return nil
+		end
+		table.insert(Run.Recent, { pos = spot, expires = os.clock() + 4 })
+		return spot
+	end
+
+	function Squad.place(cash)
+		local slots = U.set(Flags.PlaceSlots)
+		local roster = Core.client("UnitCollectionServiceClient")
+		local Units = Core.data("Units")
+		local settings = Core.data("GameplaySettings")
+		if not (roster and Units) then
+			return false, false
+		end
+		local waiting = false
+		for _, slot in (settings and settings.UNIT_SLOTS) or { "1", "2", "3", "4", "5", "6" } do
+			if slots[slot] then
+				local ok, uuid, info = Core.try(roster, "get_unit_in_equipped_slot", slot)
+				local def = ok and info and Units[info.unit_id]
+				if uuid and def and not Squad.full(info) and (Run.NoRoom[uuid] or 0) < os.clock() then
+					waiting = true
+					local cost = Squad.cost(info)
+					if cost and cost <= cash and not Squad.cooling(uuid) then
+						local spots = Field.find(def)
+						if #spots == 0 then
+							Run.NoRoom[uuid] = os.clock() + 10
+							if U.once("nospots", 30) then
+								U.notify("No free spot for " .. tostring(def.name or def.id))
+							end
+						elseif Squad.drop(uuid, spots) then
+							Run.Fails[uuid] = 0
+							return true, true
+						else
+							Run.Fails[uuid] = (Run.Fails[uuid] or 0) + 1
+							if Run.Fails[uuid] >= 3 then
+								Run.Fails[uuid] = 0
+								Run.NoRoom[uuid] = os.clock() + 10
+							end
+							return true, true
+						end
+					end
+				end
+			end
+		end
+		return false, waiting
+	end
+
+	function Squad.next(unit)
+		local Units = Core.data("Units")
+		local def = Units and Units[U.value(unit, "_stats", "id")]
+		local level = U.value(unit, "_stats", "upgrade")
+		if not def or type(def.upgrade) ~= "table" or type(level) ~= "number" then
+			return nil
+		end
+		local gui = Core.client("GUIService")
+		local unitClient = Core.client("UnitServiceClient")
+		local extra = unitClient and unitClient.SERVER_UNIT_INSTANCE_DATA and unitClient.SERVER_UNIT_INSTANCE_DATA[unit]
+		local ok, nextUp, maxed = Core.try(gui, "get_next_upgrade_info", unit, extra)
+		if ok then
+			if maxed then
+				return nil
+			end
+			return nextUp
+		end
+		if #def.upgrade <= level then
+			return nil
+		end
+		return def.upgrade[level + 1]
+	end
+
+	function Squad.level(cash)
+		local cap = tonumber(Flags.LevelCap) or 10
+		local session = Core.session()
+		local core = Core.core("UnitServiceCore")
+		local best, bestCost
+		for _, unit in Squad.mine() do
+			local level = U.value(unit, "_stats", "upgrade")
+			if type(level) == "number" and level < cap and not unit:GetAttribute("_preset_defense") and (Run.NoRoom[unit] or 0) < os.clock() then
+				local nextUp = Squad.next(unit)
+				local okMul, mul = Core.try(core, "calculate_upgrade_cost_multiplier", unit, session)
+				if nextUp and type(nextUp.cost) == "number" and okMul and type(mul) == "number" then
+					local cost = nextUp.cost * mul
+					if cost <= cash and (not bestCost or cost < bestCost) then
+						best, bestCost = unit, cost
+					end
+				end
+			end
+		end
+		if best then
+			if not U.call("upgrade_unit_ingame", best) then
+				Run.NoRoom[best] = os.clock() + 2
+			end
+			return true
+		end
+		return false
+	end
+
+	function Squad.focus()
+		local want = string.lower(tostring(Flags.FocusMode or "First"))
+		local core = Core.core("UnitServiceCore")
+		for _, unit in Squad.mine() do
+			local current = U.value(unit, "_stats", "priority")
+			if current ~= nil and current ~= want and U.once(unit, 5) then
+				local ok, valid = Core.try(core, "get_valid_priorities", unit)
+				if ok and type(valid) == "table" and valid[want] then
+					U.call("change_priority", unit, want)
+					return true
+				end
+			end
+		end
+		return false
+	end
+
+	function Squad.sellAll()
+		local any = false
+		for _, unit in Squad.mine() do
+			if not unit:GetAttribute("_preset_defense") then
+				U.call("sell_unit_ingame", unit)
+				any = true
+			end
+		end
+		return any
+	end
+
+	function Squad.skills()
+		if not Flags.SkillOn or not Core.inMatch() or Core.finished() or Core.wave() < (tonumber(Flags.SkillWave) or 0) then
+			return 0.5
+		end
+		local core = Core.core("UnitServiceCore")
+		local replicate = Core.client("AttacksReplicate")
+		local now = tick()
+		Run.Cast = Run.Cast or {}
+		for _, unit in Squad.mine() do
+			local stats = unit:FindFirstChild("_stats")
+			local okId, id = Core.try(core, "get_active_id", unit)
+			if not okId then
+				local raw = U.value(stats, "active_attack")
+				id = raw ~= nil and raw ~= "nil" and raw ~= "" and raw or nil
+			end
+			if id and not unit:GetAttribute("_auto_active") and now - (Run.Cast[unit] or -999) >= 0.5 then
+				local ready
+				local okCool, busy, free = Core.try(replicate, "get_current_active_attack_cooldown", unit, id)
+				if okCool then
+					ready = free and not busy
+				else
+					local cool, last = U.value(stats, "active_attack_cooldown"), U.value(stats, "last_active_cast")
+					ready = type(cool) == "number" and type(last) == "number" and cool - (now - last) <= 0 and not U.value(stats, "active_queued_or_using")
+				end
+				if ready then
+					Run.Cast[unit] = now
+					U.call("use_active_attack", unit)
+					return 0.2
+				end
+			end
+		end
+		return 0.25
+	end
+
+	function Squad.step()
+		if not Core.inMatch() or Core.finished() then
+			return 1
+		end
+		Match.track()
+		local cash = tonumber(Core.stat("resource")) or 0
+		if Flags.SellOn and Core.wave() >= (tonumber(Flags.SellWave) or 0) and not Run.Sold then
+			if not Squad.sellAll() then
+				Run.Sold = true
+			end
+			return 1
+		end
+		if Run.Sold then
+			return 1
+		end
+		if Flags.MacroOn and Tape.play(cash) then
+			return 0.4
+		end
+		local waiting = false
+		if Flags.PlaceOn and not Tape.busy() then
+			local acted
+			acted, waiting = Squad.place(cash)
+			if acted then
+				return 0.1
+			end
+		end
+		if Flags.LevelOn and not Tape.busy() and not (Flags.PlaceFirst and waiting) and Squad.level(cash) then
+			return 0.1
+		end
+		if Flags.FocusOn and Squad.focus() then
+			return 0.2
+		end
+		return 0.5
+	end
+end
+
+do
+	function Match.reset()
+		Run.Round += 1
+		Run.Sold = false
+		Run.Left = nil
+		Run.Result = nil
+		Run.Ending = nil
+		Run.FinishedAt = nil
+		Run.SkipWave = nil
+		Run.NoRoom = {}
+		Run.Fails = {}
+		Run.Recent = {}
+		Run.Cast = {}
+		Tape.reset()
+	end
+
+	function Match.track()
+		local holder = workspace:FindFirstChild("_wave_num")
+		if holder and Run.WaveHolder ~= holder then
+			Run.WaveHolder = holder
+			U.connect(holder.Changed, function()
+				Match.track()
+			end)
+		end
+		local data = workspace:FindFirstChild("_DATA")
+		local done = data and data:FindFirstChild("GameFinished")
+		if done and Run.DoneHolder ~= done then
+			Run.DoneHolder = done
+			U.connect(done.Changed, function()
+				Match.track()
+				if done.Value then
+					Run.FinishedAt = Run.FinishedAt or os.clock()
+					task.delay(1.5, Match.ending)
+				end
+			end)
+		end
+		local wave = Core.wave()
+		local finished = Core.finished()
+		if Run.LastWave and wave < Run.LastWave or Run.WasFinished and not finished then
+			Match.reset()
+		end
+		if wave ~= Run.LastWave then
+			Run.WaveAt = os.clock()
+		end
+		Run.LastWave = wave
+		Run.WasFinished = finished
+		if Flags.QuitOn and not finished and Core.started() and wave >= (tonumber(Flags.QuitWave) or 1e9) and not Core.follower() and not Run.Left then
+			Run.Left = true
+			task.spawn(Match.lobby)
+		end
+	end
+
+	function Match.owner(level)
+		return level._owner_player_nonportal_userid ~= nil and level._owner_player_nonportal_userid == LocalPlayer.UserId
+	end
+
+	function Match.plan(victory)
+		local level = Core.level()
+		if type(level) ~= "table" then
+			return "lobby"
+		end
+		if Core.follower() then
+			return "wait"
+		end
+		local want = Flags.EndMode or "Replay"
+		if want == "Next Stage" then
+			local okNext, nextId = Core.try(Core.core("ProgressionServiceCore"), "get_next_story_level", level.id)
+			if level._is_actual_storymode and victory and Match.owner(level) and okNext and nextId then
+				return "next"
+			end
+			want = "Replay"
+		end
+		if want == "Replay" then
+			if level._gamemode == "infinite_tower" then
+				return "tower"
+			end
+			if level._is_actual_storymode and victory then
+				return Match.owner(level) and "replay" or "wait"
+			end
+			if level._is_map_or_portal_level or level._event_contract or level._dungeon then
+				return "lobby"
+			end
+			local settings = Core.data("GameplaySettings")
+			local modes = settings and settings.REPLAY_GAMEMODES or { story = true, infinite = true }
+			local okReplay, canReplay = Core.try(Core.core("LevelServiceCore"), "level_can_replay", level, victory)
+			if modes[level._gamemode] or okReplay and canReplay then
+				return "replay"
+			end
+		end
+		return "lobby"
+	end
+
+	function Match.lobby()
+		if LocalPlayer:GetAttribute("ReturnServerOwner") then
+			return U.call("teleport_back_to_lobby", "hub")
+		end
+		return U.call("teleport_back_to_lobby")
+	end
+
+	function Match.act(plan, victory)
+		if plan == "next" then
+			U.call("set_game_finished_vote", "next_story")
+		elseif plan == "replay" then
+			U.call("set_game_finished_vote", "replay")
+		elseif plan == "tower" then
+			local okRoom, room = Core.try(Core.core("InfiniteTowerServiceCore"), "get_group_replay_room", Core.level(), victory)
+			if okRoom and room then
+				U.call("set_game_finished_vote", "replay")
+			else
+				U.call("request_start_infinite_tower_from_game")
+			end
+		elseif plan == "lobby" then
+			Match.lobby()
+		end
+	end
+
+	function Match.ending()
+		if not (Flags.EndOn and Core.inMatch() and Core.finished()) or Run.Ending then
+			return
+		end
+		local victory = Run.Result and Run.Result.victory or false
+		local plan = Match.plan(victory)
+		if plan == "wait" then
+			return
+		end
+		local round = Run.Round
+		Run.Ending = true
+		Match.act(plan, victory)
+		task.delay(45, function()
+			if Run.Alive and Run.Round == round and Flags.EndOn and Core.inMatch() and Core.finished() then
+				Match.lobby()
+			end
+		end)
+	end
+
+	function Match.finish()
+		if not Core.inMatch() then
+			return 2
+		end
+		Match.track()
+		if Core.finished() then
+			Run.FinishedAt = Run.FinishedAt or os.clock()
+			if Run.Result or os.clock() - Run.FinishedAt >= 1.5 then
+				Match.ending()
+			end
+		end
+		return 0.5
+	end
+
+	function Match.votes()
+		if not Core.inMatch() then
+			return 2
+		end
+		if Flags.VoteStart and U.value(workspace, "_DATA", "VoteStart", "VotingFinished") == false and U.once("start" .. Run.Round, 3) then
+			U.call("vote_start")
+		end
+		if Flags.VoteSkip and not Core.finished() then
+			local gui = U.child(LocalPlayer, "PlayerGui", "VoteSkip")
+			local wave = Core.wave()
+			if gui and gui:IsA("LayerCollector") and gui.Enabled and Run.SkipWave ~= wave then
+				Run.SkipWave = wave
+				U.call("vote_wave_skip")
+			end
+		end
+		return 1
+	end
+
+	function Match.hook()
+		U.listen("start_vote_wave_skip", function()
+			if Flags.VoteSkip and Core.inMatch() and not Core.finished() then
+				local wave = Core.wave()
+				if Run.SkipWave ~= wave then
+					Run.SkipWave = wave
+					task.spawn(U.call, "vote_wave_skip")
+				end
+			end
+		end)
+		U.listen("game_finished", function(settings)
+			Run.Result = { victory = type(settings) == "table" and settings.victory and true or false, at = os.clock() }
+			Run.FinishedAt = os.clock()
+			task.spawn(Match.ending)
+		end)
+	end
+end
+
+do
+	local FOLDER = "uwukai/AnimeAdventures"
+	local RINGS = { { 0, 0 } }
+	for _, r in { 0.75, 1.5, 2.5 } do
+		for a = 0, 7 do
+			table.insert(RINGS, { math.cos(a * math.pi / 4) * r, math.sin(a * math.pi / 4) * r })
+		end
+	end
+
+	local function round(n)
+		return math.floor(n * 100 + 0.5) / 100
+	end
+
+	local function path(name)
+		return FOLDER .. "/" .. name .. ".json"
+	end
+
+	function Tape.key()
+		local level = Core.level()
+		local id = type(level) == "table" and level.id
+		if type(id) ~= "string" or id == "" then
+			return nil
+		end
+		return (string.gsub(id, "[^%w_%-]", "_"))
+	end
+
+	function Tape.list()
+		local out = { "Current Stage" }
+		if listfiles and isfolder and isfolder(FOLDER) then
+			local ok, files = pcall(listfiles, FOLDER)
+			if ok and type(files) == "table" then
+				local names = {}
+				for _, file in files do
+					local name = string.match(tostring(file), "([^/\\]+)%.json$")
+					if name then
+						table.insert(names, name)
+					end
+				end
+				table.sort(names)
+				for _, name in names do
+					table.insert(out, name)
+				end
+			end
+		end
+		return out
+	end
+
+	function Tape.read(name)
+		if not (name and isfile and readfile) then
+			return nil
+		end
+		local ok, data = pcall(function()
+			if isfile(path(name)) then
+				return HttpService:JSONDecode(readfile(path(name)))
+			end
+			return nil
+		end)
+		if ok and type(data) == "table" and type(data.steps) == "table" then
+			return data
+		end
+		return nil
+	end
+
+	function Tape.write(name, data)
+		if not (writefile and makefolder) then
+			return false
+		end
+		return pcall(function()
+			if isfolder and not isfolder("uwukai") then
+				makefolder("uwukai")
+			end
+			if isfolder and not isfolder(FOLDER) then
+				makefolder(FOLDER)
+			end
+			writefile(path(name), HttpService:JSONEncode(data))
+		end)
+	end
+
+	function Tape.pick()
+		local pick = Flags.MacroName
+		if pick == nil or pick == "Current Stage" then
+			return Tape.key()
+		end
+		return pick
+	end
+
+	function Tape.delete()
+		local name = Tape.pick()
+		if name and delfile and isfile and isfile(path(name)) then
+			pcall(delfile, path(name))
+			U.notify("Deleted " .. name)
+			return true
+		end
+		U.notify("No macro to delete")
+		return false
+	end
+
+	function Tape.reset()
+		Run.Play = nil
+		Run.Rec = nil
+	end
+
+	function Tape.push(rec, step)
+		if Run.Rec ~= rec then
+			return
+		end
+		Match.track()
+		step.w = Core.wave()
+		step.d = round(os.clock() - (Run.WaveAt or os.clock()))
+		table.insert(rec.data.steps, step)
+		Tape.write(rec.name, rec.data)
+	end
+
+	function Tape.ref(rec, unit)
+		if typeof(unit) ~= "Instance" then
+			return nil
+		end
+		if rec.ids[unit] then
+			return rec.ids[unit]
+		end
+		local body = unit:FindFirstChild("HumanoidRootPart") or unit:FindFirstChild("_hitbox")
+		local uuid = U.value(unit, "_stats", "uuid")
+		if not body then
+			return nil
+		end
+		local best, near
+		for _, entry in rec.pending do
+			if not entry.unit and entry.uuid == uuid then
+				local gap = ((body.Position - entry.pos) * Vector3.new(1, 0, 1)).Magnitude
+				if gap < 4 and (not near or gap < near) then
+					best, near = entry, gap
+				end
+			end
+		end
+		if not best then
+			return nil
+		end
+		best.unit = unit
+		rec.ids[unit] = best.index
+		return best.index
+	end
+
+	function Tape.capture(name, result, ...)
+		local rec = Run.Rec
+		if not (rec and Flags.MacroRec and Core.inMatch()) then
+			return
+		end
+		if name == "spawn_unit" then
+			local uuid, cf = ...
+			if not result or typeof(cf) ~= "CFrame" then
+				return
+			end
+			local ok, info = Core.try(Core.client("UnitCollectionServiceClient"), "get_equipped_unit_by_uuid", uuid)
+			local pos, look = cf.Position, cf.LookVector
+			Tape.push(rec, { k = "place", unit = ok and type(info) == "table" and info.unit_id or nil, uuid = uuid, x = round(pos.X), y = round(pos.Y), z = round(pos.Z), lx = round(look.X), lz = round(look.Z) })
+			table.insert(rec.pending, { index = #rec.data.steps, uuid = uuid, pos = pos })
+			return
+		end
+		local unit, mode = ...
+		local ref = Tape.ref(rec, unit)
+		if not ref then
+			return
+		end
+		if name == "upgrade_unit_ingame" and result then
+			Tape.push(rec, { k = "up", ref = ref })
+		elseif name == "sell_unit_ingame" then
+			Tape.push(rec, { k = "sell", ref = ref })
+		elseif name == "change_priority" then
+			Tape.push(rec, { k = "target", ref = ref, mode = tostring(mode) })
+		end
+	end
+
+	function Tape.tick()
+		if not Flags.MacroRec then
+			if Run.Rec then
+				U.notify("Macro saved: " .. Run.Rec.name .. " (" .. #Run.Rec.data.steps .. " steps)")
+				Run.Rec = nil
+			end
+			return 0.5
+		end
+		if not Core.inMatch() or Flags.MacroOn then
+			return 0.5
+		end
+		if Core.finished() then
+			if Run.Rec then
+				pcall(SetFlags.MacroRec, false)
+			end
+			return 0.5
+		end
+		if not Run.Rec then
+			local name = Tape.key()
+			if not name then
+				return 1
+			end
+			if not Hook.install() then
+				if U.once("nohookrec", 30) then
+					U.notify("Record Macro needs hookfunction")
+				end
+				return 2
+			end
+			local level = Core.level()
+			Run.Rec = { name = name, ids = {}, pending = {}, data = { version = 2, level = name, map = type(level) == "table" and level.map or nil, steps = {} } }
+			Tape.write(name, Run.Rec.data)
+			U.notify("Recording " .. name)
+		end
+		return 0.5
+	end
+
+	function Tape.busy()
+		return Flags.MacroOn and Run.Play ~= nil and not Run.Play.done
+	end
+
+	function Tape.unit(play, ref)
+		local known = play.units[ref]
+		local folder = workspace:FindFirstChild("_UNITS")
+		if known and known.Parent == folder and not CollectionService:HasTag(known, "dying_units") then
+			return known
+		end
+		play.units[ref] = nil
+		local want = play.placed[ref]
+		if not want then
+			return nil
+		end
+		local taken = {}
+		for _, unit in play.units do
+			taken[unit] = true
+		end
+		local best, near
+		for _, unit in Squad.mine() do
+			local body = unit:FindFirstChild("HumanoidRootPart") or unit:FindFirstChild("_hitbox")
+			if not taken[unit] and body and U.value(unit, "_stats", "id") == want.id then
+				local gap = ((body.Position - want.pos) * Vector3.new(1, 0, 1)).Magnitude
+				if gap < 4 and (not near or gap < near) then
+					best, near = unit, gap
+				end
+			end
+		end
+		play.units[ref] = best
+		return best
+	end
+
+	function Tape.slot(step)
+		local roster = Core.client("UnitCollectionServiceClient")
+		local settings = Core.data("GameplaySettings")
+		local byId
+		for _, slot in (settings and settings.UNIT_SLOTS) or { "1", "2", "3", "4", "5", "6" } do
+			local ok, uuid, info = Core.try(roster, "get_unit_in_equipped_slot", slot)
+			if ok and uuid and info then
+				if uuid == step.uuid then
+					return uuid, info
+				end
+				if not byId and info.unit_id == step.unit then
+					byId = { uuid, info }
+				end
+			end
+		end
+		if byId then
+			return byId[1], byId[2]
+		end
+		return nil
+	end
+
+	function Tape.place(step, cash, play)
+		local Units = Core.data("Units")
+		local uuid, info = Tape.slot(step)
+		local def = info and Units and Units[info.unit_id]
+		if not def then
+			return "skip"
+		end
+		if Squad.full(info) then
+			return false
+		end
+		local cost = Squad.cost(info)
+		if not cost or cost > cash or Squad.cooling(uuid) then
+			return "wait"
+		end
+		local x, y, z = tonumber(step.x), tonumber(step.y), tonumber(step.z)
+		if not (x and y and z) then
+			return "skip"
+		end
+		local spots = {}
+		for _, ring in RINGS do
+			table.insert(spots, { pos = Vector3.new(x + ring[1], y, z + ring[2]) })
+		end
+		local spot = Squad.drop(uuid, spots)
+		if spot then
+			play.placed[play.i] = { id = def.id, pos = spot }
+			return true
+		end
+		return false
+	end
+
+	function Tape.run(step, cash, play)
+		if step.k == "place" then
+			return Tape.place(step, cash, play)
+		end
+		local ref = tonumber(step.ref)
+		if not ref or not play.placed[ref] then
+			return "skip"
+		end
+		local unit = Tape.unit(play, ref)
+		if not unit then
+			return false
+		end
+		if step.k == "up" then
+			local nextUp = Squad.next(unit)
+			if not nextUp then
+				return "skip"
+			end
+			local okMul, mul = Core.try(Core.core("UnitServiceCore"), "calculate_upgrade_cost_multiplier", unit, Core.session())
+			if not (okMul and type(mul) == "number" and type(nextUp.cost) == "number") then
+				return false
+			end
+			if nextUp.cost * mul > cash then
+				return "wait"
+			end
+			local done = U.call("upgrade_unit_ingame", unit)
+			return done and true or false
+		elseif step.k == "sell" then
+			local done = U.call("sell_unit_ingame", unit)
+			if done then
+				play.units[ref] = nil
+				play.placed[ref] = nil
+				return true
+			end
+			return false
+		elseif step.k == "target" then
+			local mode = tostring(step.mode or "")
+			if U.value(unit, "_stats", "priority") == mode then
+				return true
+			end
+			local ok, valid = Core.try(Core.core("UnitServiceCore"), "get_valid_priorities", unit)
+			if not (ok and type(valid) == "table" and valid[mode]) then
+				return "skip"
+			end
+			local done = U.call("change_priority", unit, mode)
+			return done and true or false
+		end
+		return "skip"
+	end
+
+	function Tape.play(cash)
+		local play = Run.Play
+		if not play then
+			local name = Tape.pick()
+			local data = Tape.read(name)
+			if not data then
+				if U.once("nomacro", 30) then
+					U.notify("No macro for " .. tostring(name))
+				end
+				Run.Play = { done = true }
+				return false
+			end
+			play = { name = name, steps = data.steps, i = 1, units = {}, placed = {}, tries = 0 }
+			Run.Play = play
+			U.notify("Playing " .. name)
+		end
+		if play.done then
+			return false
+		end
+		local step = play.steps[play.i]
+		if type(step) ~= "table" then
+			play.done = true
+			U.notify("Macro done")
+			return false
+		end
+		local wave, at = Core.wave(), tonumber(step.w) or 0
+		if wave < at or wave == at and os.clock() - (Run.WaveAt or 0) < (tonumber(step.d) or 0) then
+			return false
+		end
+		local result = Tape.run(step, cash, play)
+		if result == true or result == "skip" then
+			play.i += 1
+			play.tries = 0
+			return result == true
+		end
+		if result == false then
+			play.tries += 1
+			if play.tries >= 12 then
+				play.tries = 0
+				play.i += 1
+				U.notify("Macro step " .. (play.i - 1) .. " skipped")
+			end
+		end
+		return false
+	end
+end
+
+do
+
+	function Gate.kind()
+		local mode = Flags.JoinMode or "Story Progress"
+		if mode == "Raid" or mode == "Challenge" then
+			return mode
+		end
+		return "Story"
+	end
+
+	function Gate.pods(kind)
+		local folder
+		if kind == "Raid" then
+			folder = U.child(workspace, "_RAID", "Raid")
+		elseif kind == "Challenge" then
+			folder = U.child(workspace, "_CHALLENGES", "Challenges")
+		else
+			folder = U.child(workspace, "_LOBBIES", "Story")
+		end
+		local out = {}
+		for _, pod in folder and folder:GetChildren() or {} do
+			if not CollectionService:HasTag(pod, "key_lobbies") then
+				table.insert(out, pod)
+			end
+		end
+		return out
+	end
+
+	function Gate.mine(kind)
+		for _, pod in Gate.pods(kind) do
+			if U.value(pod, "Owner") == LocalPlayer then
+				return pod
+			end
+		end
+		return nil
+	end
+
+	function Gate.worlds()
+		local order = Core.data("WorldLevelOrder")
+		local Worlds = Core.data("Worlds")
+		local names, ids = {}, {}
+		local list = {}
+		for _, key in { "WORLD_ORDER", "LEGEND_WORLD_ORDER", "RAID_WORLD_ORDER" } do
+			if order and type(order[key]) == "table" then
+				for _, id in order[key] do
+					table.insert(list, id)
+				end
+			end
+		end
+		if Worlds then
+			for _, id in list do
+				local info = Worlds[id]
+				if info and info.levels then
+					local name = tostring(info.name or id)
+					if ids[name] then
+						name = name .. " (" .. id .. ")"
+					end
+					table.insert(names, name)
+					ids[name] = id
+				end
+			end
+		end
+		Gate.WorldIds = ids
+		return names
+	end
+
+	function Gate.pick()
+		local prog = Core.core("ProgressionServiceCore")
+		local Worlds = Core.data("Worlds")
+		local Levels = Core.data("Levels")
+		local session = Core.session()
+		if not (prog and Worlds and Levels and session) then
+			return nil
+		end
+		local mode = Flags.JoinMode or "Story Progress"
+		if mode == "Story Progress" then
+			local ok, id = Core.try(prog, "get_furthest_unfinished_story_level", session)
+			if ok and id and Levels[id] then
+				local okOpen, open = Core.try(prog, "check_if_unlocked_level", session, Levels[id])
+				if okOpen and open then
+					return id, "Normal"
+				end
+			end
+			if U.once("storydone", 300) then
+				U.notify("Story done, using Pick Act")
+			end
+			mode = "Pick Act"
+		end
+		local world = Gate.WorldIds and Gate.WorldIds[Flags.JoinWorld or ""]
+		local info = world and Worlds[world]
+		if not info then
+			return nil
+		end
+		if mode == "Infinite" then
+			local ok, open = Core.try(prog, "check_if_unlocked_story_infinite", session, world)
+			if info.infinite and ok and open then
+				return info.infinite.id, "Hard"
+			end
+			return nil
+		end
+		local entry = info.levels and info.levels[tostring(Flags.JoinAct or "1")]
+		local id = entry and entry.id
+		local okOpen, open = Core.try(prog, "check_if_unlocked_level", session, id and Levels[id] or {})
+		if not (id and Levels[id] and okOpen and open) then
+			local okFar, far = Core.try(prog, "get_furthest_unlocked_level", session, world)
+			id = okFar and type(far) == "string" and far or nil
+		end
+		if not (id and Levels[id]) then
+			return nil
+		end
+		local diff = Flags.JoinDiff or "Normal"
+		if info.legend_stage or info.raid_world then
+			diff = "Hard"
+		else
+			local okDiff, allowed = Core.try(prog, "check_if_unlocked_difficulty", session, Levels[id], diff)
+			if not (okDiff and allowed) then
+				diff = "Normal"
+			end
+		end
+		return id, diff
+	end
+
+
+	function Gate.missing()
+		if U.once("nolevel", 60) then
+			U.notify("No unlocked stage for that pick")
+		end
+		return 5
+	end
+
+	function Gate.castle()
+		local session = Core.session()
+		local data = session and session.profile_data and session.profile_data.level_data
+		local tower = data and data.infinite_tower
+		local floor = tower and tonumber(tower.floor_reached) or 1
+		if U.once("castle", 4) then
+			U.call("request_start_infinite_tower", floor, "Normal")
+		end
+		return 1
+	end
+
+	function Gate.step()
+		if not Flags.JoinOn or not Core.lobby() then
+			return 1
+		end
+		if Flags.JoinMode == "Infinite Castle" then
+			return Gate.castle()
+		end
+		local kind = Gate.kind()
+		local lobby = Core.client("LobbyServiceClient")
+		local friends = Flags.JoinFriends and true or false
+		local pod = Gate.mine(kind)
+		if pod then
+			if U.value(pod, "Teleporting") then
+				return 2
+			end
+			if kind ~= "Challenge" and (U.value(pod, "Level") or "") == "" then
+				local id, diff = Gate.pick()
+				if not id then
+					return Gate.missing()
+				end
+				if lobby then
+					lobby.selected_level, lobby.difficulty, lobby.friends_only = id, diff, friends
+				end
+				if not U.call("request_lock_level", pod.Name, id, friends, diff) then
+					return 1
+				end
+			end
+			if U.once("start" .. pod.Name, 3) then
+				U.call("request_start_game", pod.Name)
+			end
+			return 0.5
+		end
+		if U.value(LocalPlayer, "AlreadyInLobby") then
+			local current = lobby and lobby.current_lobby
+			local model = lobby and lobby.current_lobby_model
+			local owner = model and U.value(model, "Owner")
+			if current and owner ~= nil and owner ~= LocalPlayer and U.once("leave", 5) then
+				U.call("request_leave_lobby", current)
+			end
+			return 0.5
+		end
+		if kind ~= "Challenge" and not Gate.pick() then
+			return Gate.missing()
+		end
+		for _, target in Gate.pods(kind) do
+			if U.value(target, "Owner") == nil and not U.value(target, "Teleporting") and (Run.Taken[target] or 0) < os.clock() then
+				if U.call("request_join_lobby", target.Name) then
+					if lobby then
+						lobby.current_lobby, lobby.current_lobby_model = target.Name, target
+					end
+					return 0.1
+				end
+				Run.Taken[target] = os.clock() + 10
+			end
+		end
+		return 1
+	end
+end
+
+do
+	function Pull.banners()
+		local Banners = Core.data("Banners")
+		local out = {}
+		if Banners then
+			for id, info in Banners do
+				if type(info) == "table" and info.active and type(info.gem_cost) == "number" then
+					table.insert(out, id)
+				end
+			end
+		end
+		table.sort(out)
+		return out
+	end
+
+	function Pull.step()
+		if not Flags.PullOn or not Core.lobby() then
+			return 2
+		end
+		local Banners = Core.data("Banners")
+		local banner = Flags.PullBanner
+		local info = Banners and banner and Banners[banner]
+		if not (info and info.active and type(info.gem_cost) == "number") then
+			return 5
+		end
+		local okPrice, price = Core.try(Core.core("SummonServiceCore"), "calculate_hatch_price", Core.session(), info.gem_cost, "gems")
+		if not okPrice or type(price) ~= "number" then
+			return 5
+		end
+		local ten = Flags.PullSize == "x10"
+		local gems = tonumber(Core.stat("gem_amount")) or 0
+		if gems - price * (ten and 10 or 1) < (tonumber(Flags.KeepGems) or 0) then
+			return 10
+		end
+		local ok = U.call("buy_from_banner", banner, ten and "gems10" or "gems")
+		if not ok then
+			Run.PullFails = (Run.PullFails or 0) + 1
+			if Run.PullFails >= 3 then
+				Run.PullFails = 0
+				U.notify("Summon failed, waiting a minute")
+				return 60
+			end
+			return 5
+		end
+		Run.PullFails = 0
+		return 4
+	end
+end
+
+do
+	function Bonus.daily(session)
+		local settings = Core.data("GameplaySettings")
+		local last = session.profile_data.last_daily_reward_claimed_time
+		local wait = settings and settings.DAILY_REWARD_WAIT or 82800
+		if (last == nil or os.time() - last >= wait) and U.once("daily", 120) then
+			U.call("claim_daily_reward")
+		end
+	end
+
+	function Bonus.pass(session)
+		local settings = Core.data("GameplaySettings")
+		local passes = Core.data("BattlePass")
+		local id = settings and settings.CURRENT_BATTLEPASS
+		local pass = id and passes and passes[id]
+		local data = id and session.profile_data.battlepass_data and session.profile_data.battlepass_data[id]
+		if not (pass and data and pass.tiers) then
+			return
+		end
+		local now = os.time()
+		local claimed = data.claimed_tiers or {}
+		for i = 1, tonumber(pass.total_tiers) or 0 do
+			local tier = pass.tiers[tostring(i)]
+			if tier and (tier._unlock_time or 0) <= now and (data.xp or 0) >= (tier.xp_required or math.huge) then
+				local open = not (claimed.normal and claimed.normal[tostring(i)]) or data.has_premium and not (claimed.premium and claimed.premium[tostring(i)])
+				if open then
+					if U.once("pass", 60) then
+						U.call("claim_battlepass_rewards")
+					end
+					return
+				end
+			end
+		end
+	end
+
+	function Bonus.levels(session)
+		local rewards = Core.data("PlayerLevelRewards")
+		local xp = Core.stat("player_xp")
+		local okLevel, level = Core.try(Core.core("LevelServiceCore"), "calculate_level", LocalPlayer, xp)
+		if not (rewards and okLevel and type(level) == "number") then
+			return
+		end
+		local claimed = session.profile_data.level_rewards_claimed or {}
+		for _, entry in rewards do
+			if type(entry) == "table" and entry.level and not claimed[entry.level] and level >= (tonumber(entry.level) or math.huge) and U.once("lvl" .. entry.level, 60) then
+				U.call("claim_player_level_rewards", entry.level)
+				return
+			end
+		end
+	end
+
+	function Bonus.quests(session)
+		local handler = session.quest_handler
+		local quests = handler and handler.quest_profile_data and handler.quest_profile_data.quests
+		local classes = Core.core("QuestClassesCore")
+		if type(quests) ~= "table" or not classes then
+			return
+		end
+		for _, quest in quests do
+			if type(quest) == "table" and quest.uuid and quest.quest_info and not quest.quest_info.block_button_completion then
+				local ok, done = Core.try(classes, "is_quest_complete", session, quest)
+				if ok and done and U.once("q" .. tostring(quest.uuid), 60) then
+					U.call("redeem_quest", quest.uuid)
+					return
+				end
+			end
+		end
+	end
+
+	function Bonus.step()
+		if not Core.lobby() then
+			return 5
+		end
+		local session = Core.session()
+		if not (session and session.profile_data) then
+			return 5
+		end
+		for _, job in { { "ClaimDaily", Bonus.daily }, { "ClaimPass", Bonus.pass }, { "ClaimLevels", Bonus.levels }, { "ClaimQuests", Bonus.quests }, { "EvolveOn", Bonus.evolve } } do
+			if Flags[job[1]] then
+				local ok, err = pcall(job[2], session)
+				if not ok then
+					warn("[uwukai] " .. tostring(err))
+				end
+			end
+		end
+		return 10
+	end
+
+	function Bonus.evolve()
+		local ready = U.call("get_evolve_ready_units")
+		if type(ready) ~= "table" then
+			return
+		end
+		for _, uuid in ready do
+			if Flags.EvolveOn and U.call("evolve_unit", uuid) then
+				U.notify("Evolved a unit")
+			end
+		end
+	end
+
+	function Bonus.redeem(code)
+		code = string.gsub(tostring(code or ""), "^%s*(.-)%s*$", "%1")
+		if code == "" then
+			U.notify("Type a code first")
+			return
+		end
+		local result = U.call("redeem_code", code)
+		if result == "needs_social" then
+			U.notify("Join the group and favorite the game, then redeem again")
+			return
+		end
+		U.notify(result and ("Redeemed " .. code) or ("Code failed: " .. code))
+	end
+end
+
+do
+	function Misc.antiAfk()
+		U.connect(LocalPlayer.Idled, function()
+			if Flags.AntiAfk then
+				VirtualUser:CaptureController()
+				VirtualUser:ClickButton2(Vector2.new())
+			end
+		end)
+	end
+
+	function Misc.queue()
+		local queue = queue_on_teleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+		if not queue then
+			return
+		end
+		U.connect(LocalPlayer.OnTeleport, function(state)
+			if Flags.AutoExecute ~= false and state == Enum.TeleportState.Started and not Run.Queued then
+				Run.Queued = true
+				pcall(queue, LOADER)
+			end
+		end)
+	end
+end
+
+do
+	local started = os.clock()
+	while not Core.session() and os.clock() - started < 20 do
+		task.wait(0.5)
+	end
+end
+
+Match.reset()
+Run.Taken = {}
+
+local Window = Library:Window({ Name = "uwukai" })
+
+do
+	local worldNames = Gate.worlds()
+	local bannerNames = Pull.banners()
+
+	local FieldTab = Window:Tab({ Name = "Field", Icon = "map-pin", Category = "Match" })
+	local RoundTab = Window:Tab({ Name = "Rounds", Icon = "clock", Category = "Match" })
+	local QueueTab = Window:Tab({ Name = "Queue", Icon = "rocket", Category = "Lobby" })
+	local SummonTab = Window:Tab({ Name = "Summon", Icon = "sparkles", Category = "Lobby" })
+	local RewardTab = Window:Tab({ Name = "Rewards", Icon = "gift", Category = "Lobby" })
+	local SystemTab = Window:Tab({ Name = "System", Icon = "settings", Category = "Extra" })
+
+	local Placing = FieldTab:Section({ Name = "Placement", Side = "Left" })
+	Placing:Toggle({ Name = "Auto Place", Flag = "PlaceOn", Default = false })
+	Placing:Dropdown({ Name = "Slots", Flag = "PlaceSlots", Options = { "1", "2", "3", "4", "5", "6" }, Default = { "1", "2", "3", "4", "5", "6" }, Multi = true })
+	Placing:Dropdown({ Name = "Zone", Flag = "PlaceZone", Options = { "Spawn", "Middle", "Base" }, Default = "Middle" })
+	Placing:Slider({ Name = "Path Gap", Flag = "PlaceGap", Min = 3, Max = 12, Default = 5 })
+
+	local Leveling = FieldTab:Section({ Name = "Upgrade", Side = "Right" })
+	Leveling:Toggle({ Name = "Auto Upgrade", Flag = "LevelOn", Default = false })
+	Leveling:Slider({ Name = "Upgrade Cap", Flag = "LevelCap", Min = 1, Max = 15, Default = 10 })
+	Leveling:Toggle({ Name = "Place Before Upgrade", Flag = "PlaceFirst", Default = true })
+
+	local Targeting = FieldTab:Section({ Name = "Targeting", Side = "Left" })
+	Targeting:Toggle({ Name = "Auto Target", Flag = "FocusOn", Default = false })
+	Targeting:Dropdown({ Name = "Target Mode", Flag = "FocusMode", Options = TARGETS, Default = "First" })
+
+	local Selling = FieldTab:Section({ Name = "Selling", Side = "Right" })
+	Selling:Toggle({ Name = "Auto Sell", Flag = "SellOn", Default = false })
+	Selling:Slider({ Name = "Sell Wave", Flag = "SellWave", Min = 1, Max = 100, Default = 25 })
+
+	local Skills = FieldTab:Section({ Name = "Abilities", Side = "Left" })
+	Skills:Toggle({ Name = "Auto Ability", Flag = "SkillOn", Default = false })
+	Skills:Slider({ Name = "Ability Wave", Flag = "SkillWave", Min = 0, Max = 100, Default = 0 })
+
+	local Macro = FieldTab:Section({ Name = "Macro", Side = "Right" })
+	Macro:Toggle({ Name = "Record Macro", Flag = "MacroRec", Default = false })
+	Macro:Toggle({ Name = "Play Macro", Flag = "MacroOn", Default = false })
+	local MacroList = Macro:Dropdown({ Name = "Macro", Flag = "MacroName", Options = Tape.list(), Default = "Current Stage" })
+	Macro:Button({
+		Name = "Refresh List",
+		Callback = function()
+			local keep = Flags.MacroName
+			MacroList:Refresh(Tape.list())
+			MacroList:Set(keep or "Current Stage", true)
+			if Flags.MacroName == nil then
+				MacroList:Set("Current Stage", true)
+			end
+		end
+	})
+	Macro:Button({
+		Name = "Delete Macro",
+		Callback = function()
+			Tape.delete()
+			MacroList:Refresh(Tape.list())
+			MacroList:Set("Current Stage", true)
+		end
+	})
+
+	local Votes = RoundTab:Section({ Name = "Votes", Side = "Left" })
+	Votes:Toggle({ Name = "Auto Start", Flag = "VoteStart", Default = false })
+	Votes:Toggle({ Name = "Auto Skip Wave", Flag = "VoteSkip", Default = false })
+
+	local Results = RoundTab:Section({ Name = "Results", Side = "Right" })
+	Results:Toggle({ Name = "Auto Continue", Flag = "EndOn", Default = false })
+	Results:Dropdown({ Name = "After Match", Flag = "EndMode", Options = { "Next Stage", "Replay", "Lobby" }, Default = "Replay" })
+
+	local Leave = RoundTab:Section({ Name = "Leave", Side = "Left" })
+	Leave:Toggle({ Name = "Auto Leave", Flag = "QuitOn", Default = false })
+	Leave:Slider({ Name = "Leave Wave", Flag = "QuitWave", Min = 1, Max = 200, Default = 30 })
+
+	local Stage = QueueTab:Section({ Name = "Stage", Side = "Left" })
+	Stage:Toggle({ Name = "Auto Join", Flag = "JoinOn", Default = false })
+	Stage:Dropdown({ Name = "Mode", Flag = "JoinMode", Options = { "Story Progress", "Pick Act", "Infinite", "Raid", "Challenge", "Infinite Castle" }, Default = "Story Progress" })
+	Stage:Dropdown({ Name = "World", Flag = "JoinWorld", Options = worldNames, Default = worldNames[1] })
+	Stage:Dropdown({ Name = "Act", Flag = "JoinAct", Options = { "1", "2", "3", "4", "5", "6" }, Default = "1" })
+	Stage:Dropdown({ Name = "Difficulty", Flag = "JoinDiff", Options = { "Normal", "Hard" }, Default = "Normal" })
+	Stage:Toggle({ Name = "Friends Room", Flag = "JoinFriends", Default = false })
+
+
+	local Banner = SummonTab:Section({ Name = "Banner", Side = "Left" })
+	Banner:Toggle({ Name = "Auto Summon", Flag = "PullOn", Default = false })
+	Banner:Dropdown({ Name = "Banner", Flag = "PullBanner", Options = bannerNames, Default = bannerNames[1] })
+	Banner:Dropdown({ Name = "Pull Size", Flag = "PullSize", Options = { "x1", "x10" }, Default = "x10" })
+	Banner:Slider({ Name = "Keep Gems", Flag = "KeepGems", Min = 0, Max = 50000, Default = 0 })
+
+	local Claims = RewardTab:Section({ Name = "Claims", Side = "Left" })
+	Claims:Toggle({ Name = "Auto Daily Reward", Flag = "ClaimDaily", Default = false })
+	Claims:Toggle({ Name = "Auto Battle Pass", Flag = "ClaimPass", Default = false })
+	Claims:Toggle({ Name = "Auto Level Rewards", Flag = "ClaimLevels", Default = false })
+	Claims:Toggle({ Name = "Auto Quests", Flag = "ClaimQuests", Default = false })
+
+	local Units = SummonTab:Section({ Name = "Units", Side = "Right" })
+	Units:Toggle({ Name = "Auto Evolve", Flag = "EvolveOn", Default = false })
+
+	local Codes = RewardTab:Section({ Name = "Codes", Side = "Right" })
+	Codes:Textbox({ Name = "Code", Flag = "CodeText", Placeholder = "code" })
+	Codes:Button({
+		Name = "Redeem",
+		Callback = function()
+			task.spawn(Bonus.redeem, Flags.CodeText)
+		end
+	})
+
+	local Client = SystemTab:Section({ Name = "Client", Side = "Left" })
+	Client:Toggle({ Name = "Anti AFK", Flag = "AntiAfk", Default = true })
+	Client:Toggle({ Name = "Auto Execute", Flag = "AutoExecute", Default = true })
+	Client:Button({
+		Name = "Stop Everything",
+		Callback = function()
+			for _, flag in { "PlaceOn", "LevelOn", "FocusOn", "SellOn", "SkillOn", "MacroOn", "MacroRec", "VoteStart", "VoteSkip", "EndOn", "QuitOn", "JoinOn", "PullOn", "EvolveOn", "ClaimDaily", "ClaimPass", "ClaimLevels", "ClaimQuests" } do
+				if SetFlags[flag] then
+					pcall(SetFlags[flag], false)
+				end
+			end
+			U.notify("Everything stopped")
+		end
+	})
+
+	Match.hook()
+	U.loop(Squad.step)
+	U.loop(Squad.skills)
+	U.loop(Tape.tick)
+	U.loop(Match.votes)
+	U.loop(Match.finish)
+	U.loop(Gate.step)
+	U.loop(Pull.step)
+	U.loop(Bonus.step)
+	Misc.antiAfk()
+	Misc.queue()
+end
+
+do
+	local function readSettings()
+		if not (isfile and readfile) then
+			return nil
+		end
+		local ok, result = pcall(function()
+			if isfile(SETTINGS) then
+				return HttpService:JSONDecode(readfile(SETTINGS))
+			end
+		end)
+		return ok and type(result) == "table" and result or nil
+	end
+
+	local function writeSettings(value)
+		if not (writefile and makefolder) then
+			return
+		end
+		pcall(function()
+			if isfolder and not isfolder("uwukai") then
+				makefolder("uwukai")
+			end
+			writefile(SETTINGS, HttpService:JSONEncode(value))
+		end)
+	end
+
+	local saved = readSettings()
+	if saved then
+		for key, value in saved do
+			if SetFlags[key] and key ~= "CodeText" and key ~= "MacroRec" then
+				pcall(SetFlags[key], value)
+			end
+		end
+	end
+
+	Library:Thread(function()
+		local last
+		while Run.Alive do
+			task.wait(3)
+			if not Run.Alive then
+				break
+			end
+			local snapshot = {}
+			for key, value in Flags do
+				local kind = type(value)
+				if key ~= "CodeText" and key ~= "MacroRec" and (kind == "boolean" or kind == "number" or kind == "string" or kind == "table") then
+					snapshot[key] = value
+				end
+			end
+			local ok, encoded = pcall(HttpService.JSONEncode, HttpService, snapshot)
+			if ok and encoded ~= last then
+				last = encoded
+				writeSettings(snapshot)
+			end
+		end
+	end)
+end
+
+U.notify("Anime Adventures loaded")
