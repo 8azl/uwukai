@@ -1,4 +1,4 @@
-local Library
+ local Library
 do
 	local src
 	if isfile and isfile("uwukai/ui/Uwukai.luau") then
@@ -384,24 +384,27 @@ do
 		return points[#points].pos, Vector3.new(0, 0, 1)
 	end
 
-	function Field.spots(zone, gap, road)
+	function Field.spots(zone, gap, road, range)
 		local band = ZONES[zone] or ZONES.Middle
+		local marks = Field.marks()
 		local out = {}
 		for _, lane in Field.lanes() do
 			local from, to = lane.length * band[1], lane.length * band[2]
-			local mid = (from + to) / 2
-			local d = from
-			while d <= to do
+			local d = lane.length * 0.06
+			while d <= lane.length * 0.94 do
 				local pos, dir = Field.along(lane, d)
 				local side = Vector3.new(-dir.Z, 0, dir.X)
-				local rank = math.abs(d - mid)
+				local lean = math.max(from - d, d - to, 0) / math.max(lane.length, 1) * 40
 				if road then
-					table.insert(out, { pos = pos, dir = dir, rank = rank })
+					table.insert(out, { pos = pos, dir = dir, rank = lean })
 				else
 					for ring = 0, 3 do
 						local off = gap + ring * 2.5
-						table.insert(out, { pos = pos + side * off, dir = -side, rank = rank + ring * 4 })
-						table.insert(out, { pos = pos - side * off, dir = side, rank = rank + ring * 4 + 0.5 })
+						if ring == 0 or off <= range - 1.5 then
+							local left, right = pos + side * off, pos - side * off
+							table.insert(out, { pos = left, dir = -side, rank = lean - Field.reach(left, range, marks) })
+							table.insert(out, { pos = right, dir = side, rank = lean - Field.reach(right, range, marks) + 0.01 })
+						end
 					end
 				end
 				d += 3
@@ -413,7 +416,29 @@ do
 		return out
 	end
 
-	function Field.hills(zone)
+	function Field.marks()
+		local out = {}
+		for _, lane in Field.lanes() do
+			local d = 0
+			while d <= lane.length do
+				table.insert(out, (Field.along(lane, d)))
+				d += 2
+			end
+		end
+		return out
+	end
+
+	function Field.reach(pos, range, marks)
+		local n = 0
+		for _, mark in marks do
+			if flat(mark - pos).Magnitude <= range then
+				n += 1
+			end
+		end
+		return n
+	end
+
+	function Field.hills(zone, range)
 		local placement = Core.core("PlacementCore")
 		local folder = placement and placement.HillRaycastParts
 		local out = {}
@@ -448,7 +473,7 @@ do
 								best, near = dist, mark
 							end
 						end
-						table.insert(out, { pos = pos, dir = flat(near - pos), rank = best })
+						table.insert(out, { pos = pos, dir = flat(near - pos), rank = best / 50 - Field.reach(pos, range, marks) })
 						z += step
 					end
 					x += step
@@ -487,20 +512,27 @@ do
 
 
 	function Field.find(info)
+		local range = Squad.stat(info, 0).range
 		local lists = {}
 		if not info.hill_unit then
-			table.insert(lists, Field.spots(Flags.PlaceZone, tonumber(Flags.PlaceGap) or 5, info.road_unit))
+			table.insert(lists, Field.spots(Flags.PlaceZone, tonumber(Flags.PlaceGap) or 5, info.road_unit, range))
 		end
 		if info.hill_unit or info.hybrid_placement then
-			table.insert(lists, Field.hills(Flags.PlaceZone))
+			table.insert(lists, Field.hills(Flags.PlaceZone, range))
 		end
 		local out = {}
+		local marks = not Squad.stat(info, 0).farm and Field.marks()
 		for _, list in lists do
 			for _, spot in list do
-				if not Field.crowded(spot.pos) then
+				if not Field.crowded(spot.pos) and (not marks or Field.reach(spot.pos, range, marks) > 0) then
 					table.insert(out, spot)
 				end
 			end
+		end
+		if #lists > 1 then
+			table.sort(out, function(a, b)
+				return a.rank < b.rank
+			end)
 		end
 		return out
 	end
@@ -519,6 +551,48 @@ do
 			end
 		end
 		return out
+	end
+
+	function Squad.stat(def, level)
+		local out = { damage = tonumber(def.damage) or 0, cooldown = tonumber(def.attack_cooldown) or 0, range = tonumber(def.range) or 10, farm = tonumber(def.farm_amount) }
+		for i = 1, math.min(level, type(def.upgrade) == "table" and #def.upgrade or 0) do
+			local step = def.upgrade[i]
+			out.damage = tonumber(step.damage) or out.damage
+			out.cooldown = tonumber(step.attack_cooldown) or out.cooldown
+			out.range = tonumber(step.range) or out.range
+			out.farm = tonumber(step.farm_amount) or out.farm
+		end
+		out.dps = out.cooldown > 0 and out.damage / out.cooldown or 0
+		return out
+	end
+
+	function Squad.left()
+		local level = Core.level()
+		local wave = Core.wave()
+		if type(level) ~= "table" then
+			return 15 - wave
+		end
+		if level.infinite or level._gamemode == "infinite" or level._gamemode == "infinite_tower" then
+			return 20
+		end
+		if Run.Total == nil then
+			local waves = Core.data("Waves")
+			local entry = type(waves) == "table" and waves[level.waves or level.id]
+			local count
+			for _ = 1, 5 do
+				if type(entry) ~= "table" then
+					break
+				end
+				local list = entry.override_waves or entry.waves
+				if type(list) == "table" then
+					count = #list
+					break
+				end
+				entry = waves[entry.template]
+			end
+			Run.Total = count or 15
+		end
+		return math.max(Run.Total - wave, 0)
 	end
 
 	function Squad.full(info)
@@ -657,37 +731,74 @@ do
 		if not (roster and Units) then
 			return false, false
 		end
-		local waiting = false
+		local counts, fighters = {}, 0
+		for _, unit in Squad.mine() do
+			local uuid = U.value(unit, "_stats", "uuid")
+			local def = Units[U.value(unit, "_stats", "id")]
+			if uuid then
+				counts[uuid] = (counts[uuid] or 0) + 1
+			end
+			if def and not def.farm_amount then
+				fighters += 1
+			end
+		end
+		local picks = {}
 		for _, slot in (settings and settings.UNIT_SLOTS) or { "1", "2", "3", "4", "5", "6" } do
 			if slots[slot] then
 				local ok, uuid, info = Core.try(roster, "get_unit_in_equipped_slot", slot)
 				local def = ok and info and Units[info.unit_id]
 				if uuid and def and not Squad.full(info) and (Run.NoRoom[uuid] or 0) < os.clock() then
-					waiting = true
 					local cost = Squad.cost(info)
-					if cost and cost <= cash and not Squad.cooling(uuid) then
-						local spots = Field.find(def)
-						if #spots == 0 then
-							Run.NoRoom[uuid] = os.clock() + 10
-							if U.once("nospots", 30) then
-								U.notify("No free spot for " .. tostring(def.name or def.id))
-							end
-						elseif Squad.drop(uuid, spots) then
-							Run.Fails[uuid] = 0
-							return true, true
-						else
-							Run.Fails[uuid] = (Run.Fails[uuid] or 0) + 1
-							if Run.Fails[uuid] >= 3 then
-								Run.Fails[uuid] = 0
-								Run.NoRoom[uuid] = os.clock() + 10
-							end
-							return true, true
-						end
+					local stat = Squad.stat(def, 0)
+					local score
+					if stat.farm then
+						score = fighters > 0 and cost and stat.farm * Squad.left() > cost * 1.5 and 3 or nil
+					elseif cost then
+						score = ((counts[uuid] or 0) == 0 and 2 or 1) + math.min(stat.dps / cost * 50, 0.9)
+					end
+					if score and cost then
+						table.insert(picks, { uuid = uuid, def = def, cost = cost, score = score })
 					end
 				end
 			end
 		end
-		return false, waiting
+		table.sort(picks, function(a, b)
+			if a.score == b.score then
+				return a.cost < b.cost
+			end
+			return a.score > b.score
+		end)
+		for _, pick in picks do
+			if pick.cost <= cash then
+				if not Squad.cooling(pick.uuid) then
+					local spots = Field.find(pick.def)
+					if #spots == 0 then
+						Run.NoRoom[pick.uuid] = os.clock() + 10
+						if U.once("nospots", 30) then
+							U.notify("No free spot for " .. tostring(pick.def.name or pick.def.id))
+						end
+					elseif Squad.drop(pick.uuid, spots) then
+						Run.Fails[pick.uuid] = 0
+						Run.SaveSince = nil
+						return true, true
+					else
+						Run.Fails[pick.uuid] = (Run.Fails[pick.uuid] or 0) + 1
+						if Run.Fails[pick.uuid] >= 3 then
+							Run.Fails[pick.uuid] = 0
+							Run.NoRoom[pick.uuid] = os.clock() + 10
+						end
+						return true, true
+					end
+				end
+			elseif pick.score >= 2 and fighters >= 3 and (Run.SaveOff or 0) < os.clock() and #Field.find(pick.def) > 0 then
+				Run.SaveSince = Run.SaveSince or os.clock()
+				if os.clock() - Run.SaveSince > 90 then
+					Run.SaveSince, Run.SaveOff = nil, os.clock() + 30
+				end
+				return false, true
+			end
+		end
+		return false, false
 	end
 
 	function Squad.next(unit)
@@ -717,16 +828,28 @@ do
 		local cap = tonumber(Flags.LevelCap) or 10
 		local session = Core.session()
 		local core = Core.core("UnitServiceCore")
-		local best, bestCost
+		local Units = Core.data("Units")
+		local best, bestGain, bestCost
 		for _, unit in Squad.mine() do
 			local level = U.value(unit, "_stats", "upgrade")
-			if type(level) == "number" and level < cap and not unit:GetAttribute("_preset_defense") and (Run.NoRoom[unit] or 0) < os.clock() then
+			local def = Units and Units[U.value(unit, "_stats", "id")]
+			if def and type(level) == "number" and level < cap and not unit:GetAttribute("_preset_defense") and (Run.NoRoom[unit] or 0) < os.clock() then
 				local nextUp = Squad.next(unit)
 				local okMul, mul = Core.try(core, "calculate_upgrade_cost_multiplier", unit, session)
 				if nextUp and type(nextUp.cost) == "number" and okMul and type(mul) == "number" then
 					local cost = nextUp.cost * mul
-					if cost <= cash and (not bestCost or cost < bestCost) then
-						best, bestCost = unit, cost
+					if cost <= cash then
+						local now, after = Squad.stat(def, level), Squad.stat(def, level + 1)
+						local gain
+						if after.farm then
+							local back = (after.farm - (now.farm or 0)) * Squad.left()
+							gain = back > cost * 1.5 and 10 + back / cost or 0
+						else
+							gain = (after.dps - now.dps) / cost * 1000 + (after.range - now.range) * 0.05
+						end
+						if not best or gain > bestGain or gain == bestGain and cost < bestCost then
+							best, bestGain, bestCost = unit, gain, cost
+						end
 					end
 				end
 			end
@@ -850,6 +973,9 @@ do
 		Run.Fails = {}
 		Run.Recent = {}
 		Run.Cast = {}
+		Run.Total = nil
+		Run.SaveSince = nil
+		Run.SaveOff = nil
 		Tape.reset()
 	end
 
