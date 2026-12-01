@@ -1,4 +1,4 @@
- if getgenv().Uwukai and getgenv().Uwukai.Unload then
+if getgenv().Uwukai and getgenv().Uwukai.Unload then
 	getgenv().Uwukai:Unload()
 end
 
@@ -1110,6 +1110,352 @@ local function newHitbox(parent, zIndex)
 		BorderSizePixel = 0
 	})
 end
+local LockDim = 0.4
+local GuardedMethods = {
+	"Set",
+	"Press",
+	"Refresh",
+	"SetKey",
+	"SetMode",
+	"OpenEditor"
+}
+
+local function lockLabelWidth(text)
+	local bounds = getTextBounds(text, 12, 240, Library.Font)
+
+	return math.max(36 + bounds.X, 90)
+end
+
+local function wrapGuarded(target)
+	if target.__LockWrapped then
+		return
+	end
+
+	target.__LockWrapped = true
+
+	for _, name in GuardedMethods do
+		local fn = target[name]
+
+		if type(fn) == "function" then
+			target[name] = function(self, ...)
+				if target.Locked then
+					return
+				end
+
+				return fn(self, ...)
+			end
+		end
+	end
+end
+
+local function wrapFlag(flag, target)
+	if not flag then
+		return
+	end
+
+	local setter = Library.SetFlags[flag]
+
+	if type(setter) == "function" then
+		Library.SetFlags[flag] = function(...)
+			if target.Locked then
+				return
+			end
+
+			return setter(...)
+		end
+	end
+end
+
+local function bindLockChild(host, child, cover)
+	child.Host = host
+	host.Items = host.Items or {}
+	table.insert(host.Items, child)
+
+	if host.Locked and child.__LockFromHost then
+		child:__LockFromHost(host.LockText, cover)
+	end
+
+	return child
+end
+
+local function collectLockChildren(node)
+	local children = {}
+	local seen = {}
+
+	local function add(item)
+		if item and not seen[item] then
+			seen[item] = true
+			table.insert(children, item)
+		end
+	end
+
+	if node.Items then
+		for _, item in node.Items do
+			add(item)
+		end
+	end
+
+	if node.SubSections then
+		for _, sub in node.SubSections do
+			add(sub)
+		end
+	end
+
+	if node.Columns then
+		for _, column in node.Columns do
+			for _, section in column.Sections do
+				add(section)
+			end
+		end
+	end
+
+	return children
+end
+
+local function newLockLayer(parent, zIndex)
+	local overlay = newFrame({
+		Parent = parent,
+		Visible = false,
+		Size = UDim2.new(1, 0, 1, 0),
+		Color = "Background",
+		Transparency = LockDim,
+		Z = zIndex
+	})
+
+	overlay.Instance.Active = true
+	Library:StampResting(overlay.Instance, "BackgroundTransparency", LockDim)
+
+	local hit = newHitbox(overlay.Instance, zIndex + 2)
+
+	hit:Connect("MouseButton1Down", function() end)
+
+	local pill = newFrame({
+		Parent = overlay.Instance,
+		Anchor = Vector2.new(0.5, 0.5),
+		Pos = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(108, 22),
+		Color = "ElementAlt",
+		Round = true,
+		Z = zIndex + 3
+	})
+
+	Library:Create("UIStroke", {
+		Parent = pill.Instance,
+		Color = Library.Theme.Line,
+		Thickness = 1
+	}):AddToTheme({
+		Color = "Line"
+	})
+
+	newImage({
+		Parent = pill.Instance,
+		Icon = "lock",
+		Pos = UDim2.fromOffset(8, 5),
+		Size = UDim2.fromOffset(12, 12),
+		Color = "Accent",
+		Z = zIndex + 4
+	})
+
+	local label = newLabel({
+		Parent = pill.Instance,
+		Text = "Coming Soon",
+		TextSize = 12,
+		Pos = UDim2.fromOffset(24, 0),
+		Size = UDim2.new(1, -32, 1, 0),
+		Color = "DimText",
+		Truncate = true,
+		Z = zIndex + 4
+	})
+
+	local function setText(text)
+		label.Instance.Text = text
+		pill.Instance.Size = UDim2.fromOffset(lockLabelWidth(text), 22)
+	end
+
+	return overlay, setText
+end
+
+local function attachLock(target, parent, zIndex, hooks)
+	hooks = hooks or {}
+	target.Locked = false
+	target.LockText = "Coming Soon"
+	target.LockState = nil
+	target.Items = target.Items or {}
+
+	local overlay, setText
+
+	if parent then
+		overlay, setText = newLockLayer(parent, zIndex or 20)
+	end
+
+	local function setInputs(locked)
+		if hooks.Inputs then
+			for _, box in hooks.Inputs do
+				if box then
+					if locked then
+						if box.ReleaseFocus then
+							box:ReleaseFocus()
+						end
+
+						box.TextEditable = false
+					else
+						box.TextEditable = true
+					end
+				end
+			end
+		end
+	end
+
+	local function apply(locked, state, cover)
+		target.Locked = locked and true or false
+		target.LockState = locked and state or nil
+		setInputs(target.Locked)
+
+		if target.Locked then
+			if hooks.Close then
+				hooks.Close()
+			end
+
+			if hooks.OnLock then
+				hooks.OnLock()
+			end
+		elseif hooks.OnUnlock then
+			hooks.OnUnlock()
+		end
+
+		if overlay then
+			local visible = target.Locked and cover == true
+
+			overlay.Instance.Visible = visible
+			overlay.Instance.BackgroundTransparency = LockDim
+			Library:StampResting(overlay.Instance, "BackgroundTransparency", LockDim)
+
+			if visible then
+				Library.TouchShields[overlay.Instance] = overlay.Instance.ZIndex
+			else
+				Library.TouchShields[overlay.Instance] = nil
+			end
+		end
+	end
+
+	local function walk(text, unlocking, coverDirect)
+		for _, child in collectLockChildren(target) do
+			if unlocking then
+				if child.LockState == "host" and child.Unlock then
+					child:Unlock()
+				end
+			elseif child.__LockFromHost then
+				child:__LockFromHost(text, coverDirect)
+			end
+		end
+	end
+
+	wrapGuarded(target)
+
+	if hooks.Flags then
+		for _, flag in hooks.Flags do
+			wrapFlag(flag, target)
+		end
+	end
+
+	target.Lock = function(self, text)
+		if type(text) == "string" and text ~= "" then
+			target.LockText = text
+		elseif type(target.LockText) ~= "string" or target.LockText == "" then
+			target.LockText = "Coming Soon"
+		end
+
+		if setText then
+			setText(target.LockText)
+		end
+
+		Library:CloseAllPopups()
+		apply(true, "own", true)
+		walk(target.LockText, false, hooks.CoverChildren and true or false)
+	end
+	target.Unlock = function(self)
+		if target.Host and target.Host.Locked then
+			if target.LockState ~= "own" then
+				if setText then
+					setText(target.Host.LockText or target.LockText or "Coming Soon")
+				end
+
+				apply(true, "host", false)
+				walk(target.LockText, false, false)
+			end
+
+			return
+		end
+
+		apply(false)
+		walk(nil, true, false)
+	end
+	target.__LockFromHost = function(self, text, cover)
+		if type(text) == "string" and text ~= "" then
+			target.LockText = text
+		end
+
+		if target.LockState == "own" then
+			target.Locked = true
+			walk(target.LockText, false, false)
+
+			return
+		end
+
+		if setText then
+			setText(target.LockText or "Coming Soon")
+		end
+
+		apply(true, "host", cover == true)
+		walk(target.LockText, false, false)
+	end
+
+	return target
+end
+
+local function attachGroupLock(host, frame, zIndex, hooks)
+	hooks = hooks or {}
+	host.Items = host.Items or {}
+
+	local parent = frame
+
+	if type(frame) == "table" and frame.Instance then
+		parent = frame.Instance
+	end
+
+	attachLock(host, parent, zIndex or 40, hooks)
+
+	return host
+end
+
+local function finishWidget(host, item, parent, zIndex, options, hooks)
+	hooks = hooks or {}
+	options = options or {}
+	item.Host = host
+
+	if host then
+		host.Items = host.Items or {}
+		table.insert(host.Items, item)
+	end
+
+	if options.Flag then
+		hooks.Flags = hooks.Flags or {}
+		table.insert(hooks.Flags, options.Flag)
+	end
+
+	attachLock(item, parent, zIndex, hooks)
+
+	local text = options.LockText
+
+	if host and host.Locked then
+		item:__LockFromHost(type(text) == "string" and text ~= "" and text or host.LockText, false)
+	elseif options.Locked then
+		item:Lock(type(text) == "string" and text or nil)
+	end
+
+	return item
+end
+
 local function newTextBox(options)
 	local textBox = Library:Create("TextBox", {
 		Parent = options.Parent,
@@ -2314,6 +2660,7 @@ local function initRowHost(host, frame, width, onResize)
 
 		return row
 	end
+	attachGroupLock(host, frame, (frame.Instance and frame.Instance.ZIndex or 3) + 40)
 end
 local function registerSearch(section, kind, name, reference)
 	if not section.NoSearch and section.SubSection then
@@ -2960,6 +3307,10 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		editorPopup:SetOpen(true)
 	end
 	gear:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		if editorPopup.IsOpen then
 			editorPopup:SetOpen(false)
 
@@ -2972,26 +3323,50 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		editorPopup:SetOpen(true)
 	end)
 	keyHitbox:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		keybind.Listening = true
 		keybind.ListenStamp = os.clock()
 		keyLabel.Instance.Text = "..."
 	end)
 	modeToggleHit:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		keybind:SetMode("Toggle")
 	end)
 	modeHoldHit:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		keybind:SetMode("Hold")
 	end)
 	valueHitbox:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		toggle:Set(not toggle.Value)
 	end)
 	bindsHitbox:Connect("MouseButton1Down", function()
+		if keybind.Locked then
+			return
+		end
+
 		keybind.ShowInBinds = not keybind.ShowInBinds
 		storeFlag()
 		keybind:Sync()
 		listRow:SetVisible(keybind.ShowInBinds)
 	end)
 	Library:Connect(UserInputService.InputBegan, function(input, processed)
+		if keybind.Locked then
+			return
+		end
+
 		if keybind.Listening then
 			if os.clock() - keybind.ListenStamp < 0.1 then
 				return
@@ -3037,6 +3412,10 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		end
 	end)
 	Library:Connect(UserInputService.InputEnded, function(input)
+		if keybind.Locked then
+			return
+		end
+
 		if not keybind.Key or keybind.Mode ~= "Hold" then
 			return
 		end
@@ -3097,6 +3476,26 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 	storeFlag()
 	keybind:Sync(true)
 	table.insert(Library.Keybinds, keybind)
+	attachLock(keybind, nil, nil, {
+		Flags = options.Flag and { options.Flag } or nil,
+		Close = function()
+			keybind.Listening = false
+
+			if editorPopup.IsOpen then
+				editorPopup:SetOpen(false)
+			end
+		end,
+		OnLock = function()
+			applyIcon(gear.Instance, "lock")
+		end,
+		OnUnlock = function()
+			applyIcon(gear.Instance, "10734950309")
+		end
+	})
+
+	if options.Locked then
+		keybind:Lock(options.LockText)
+	end
 
 	return keybind
 end
@@ -3170,6 +3569,15 @@ function Library:Toggle(options, ...)
 		return newKeybind(self, toggle, row, keybindOptions, nextExtraOffset())
 	end
 	toggle:Set(toggle.Value, true)
+	finishWidget(self, toggle, row.Instance, zIndex + 20, options)
+	local makeExtra = toggle.Extra
+	toggle.Extra = function()
+		return bindLockChild(toggle, makeExtra(), true)
+	end
+	local makeKeybind = toggle.Keybind
+	toggle.Keybind = function(_, keybindOptions, ...)
+		return bindLockChild(toggle, makeKeybind(_, keybindOptions, ...), false)
+	end
 
 	return toggle
 end
@@ -3357,6 +3765,11 @@ function Library:Slider(options, ...)
 		return newExtra(self, row, 8)
 	end
 	slider:Set(slider.Value, true)
+	finishWidget(self, slider, row.Instance, zIndex + 20, options)
+	local makeExtra = slider.Extra
+	slider.Extra = function()
+		return bindLockChild(slider, makeExtra(), true)
+	end
 
 	return slider
 end
@@ -3520,6 +3933,11 @@ function Library:RangeSlider(options, ...)
 		return newExtra(self, row, 8)
 	end
 	range:Set(range.Min, range.Max, true)
+	finishWidget(self, range, row.Instance, zIndex + 20, options)
+	local makeExtra = range.Extra
+	range.Extra = function()
+		return bindLockChild(range, makeExtra(), true)
+	end
 
 	return range
 end
@@ -3696,6 +4114,16 @@ function Library:Dropdown(options, ...)
 		dropdown:Set(options.Default, true)
 	end
 
+	finishWidget(self, dropdown, row.Instance, zIndex + 20, options, {
+		Close = function()
+			popup:SetOpen(false)
+		end
+	})
+	local makeExtra = dropdown.Extra
+	dropdown.Extra = function()
+		return bindLockChild(dropdown, makeExtra(), true)
+	end
+
 	return dropdown
 end
 function Library:Textbox(options, ...)
@@ -3796,6 +4224,25 @@ function Library:Textbox(options, ...)
 	textbox.Extra = function()
 		return newExtra(self, row, hasName and 8 or 15)
 	end
+	local inputFlags = {}
+	local inputBoxes = {}
+
+	for k, v in inputs do
+		table.insert(inputBoxes, boxes[k].Instance)
+
+		if v.Flag then
+			table.insert(inputFlags, v.Flag)
+		end
+	end
+
+	finishWidget(self, textbox, row.Instance, zIndex + 20, options, {
+		Inputs = inputBoxes,
+		Flags = inputFlags
+	})
+	local makeExtra = textbox.Extra
+	textbox.Extra = function()
+		return bindLockChild(textbox, makeExtra(), true)
+	end
 
 	return textbox
 end
@@ -3838,6 +4285,11 @@ function Library:Button(options, ...)
 		box.Instance.Size = UDim2.fromOffset(width - 52, 30)
 
 		return newExtra(self, row, 18)
+	end
+	finishWidget(self, button, row.Instance, zIndex + 20, options)
+	local makeExtra = button.Extra
+	button.Extra = function()
+		return bindLockChild(button, makeExtra(), true)
 	end
 
 	return button
@@ -3918,6 +4370,11 @@ function Library:Colorpicker(options, ...)
 
 	registerSearch(self, "Colorpicker", options.Name or "Color", colorpicker)
 	colorpicker:Set(colorpicker.Value, colorpicker.Alpha, true)
+	finishWidget(self, colorpicker, row.Instance, zIndex + 20, options, {
+		Close = function()
+			popup:SetOpen(false)
+		end
+	})
 
 	return colorpicker
 end
@@ -3951,7 +4408,7 @@ function Library:Paragraph(options, ...)
 		})
 	end
 
-	return {
+	local paragraph = {
 		SetTitle = function(self, text)
 			titleLabel.Instance.Text = text
 		end,
@@ -3961,6 +4418,10 @@ function Library:Paragraph(options, ...)
 			end
 		end
 	}
+
+	finishWidget(self, paragraph, row.Instance, zIndex + 20, options)
+
+	return paragraph
 end
 function Library:Window(options, ...)
 	options = readArgs("Window", options, ...)
@@ -6056,6 +6517,8 @@ function Library:Window(options, ...)
 			})
 
 			sub.Content = content
+			sub.Items = {}
+			attachGroupLock(sub, content, 40)
 
 			local halfWidth = math.floor(contentWidth / 2)
 			local sectionWidth = sub.OneColumn and contentWidth - 30 or halfWidth - 22
@@ -6236,11 +6699,27 @@ function Library:Window(options, ...)
 					layoutColumn(column)
 				end)
 				table.insert(column.Sections, section)
+				sub.Items = sub.Items or {}
+				table.insert(sub.Items, section)
+				section.Host = sub
 				layoutColumn(column)
+
+				if sub.Locked or (tab.Locked) then
+					section:__LockFromHost(sub.LockText or tab.LockText, false)
+				elseif options.Locked then
+					section:Lock(options.LockText)
+				end
 
 				return section
 			end
 			table.insert(tab.SubSections, sub)
+			sub.Host = tab
+
+			if tab.Locked then
+				sub:__LockFromHost(tab.LockText, true)
+			elseif options.Locked then
+				sub:Lock(options.LockText)
+			end
 
 			if window.SelectedTab == tab and (options.Default or not window.CurrentSub) then
 				tab:ShowSub(sub, true)
@@ -6259,7 +6738,14 @@ function Library:Window(options, ...)
 
 			return sub:Section(...)
 		end
+		attachGroupLock(tab, nil, nil, {
+			CoverChildren = true
+		})
 		table.insert(window.Tabs, tab)
+
+		if options.Locked then
+			tab:Lock(options.LockText)
+		end
 
 		if not window.SelectedTab then
 			tab:Select()
