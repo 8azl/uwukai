@@ -1,4 +1,4 @@
-local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/ui/Uwukai.luau"))()
+ local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/ui/Uwukai.luau"))()
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -70,6 +70,7 @@ do
 		SeasonPassLogic = "Shared/SeasonPassLogic",
 		LiveEventRules = "Shared/LiveEvents",
 		BannerRules = "Shared/BannerRules",
+		SummonStand = "Shared/SummonStand",
 		Ranking = "Shared/ChampionRanking",
 		ChampionRules = "Shared/ChampionRules",
 		LevelCap = "Shared/ChampionLevelCap",
@@ -1206,7 +1207,29 @@ do
 		return true
 	end
 
+	function Runs.toMission(missionId)
+		local missions, logic, quests, world = G.Missions, G.QuestLogic, G.Quests, G.Overworld
+		local okMission, mission = pcall(missions.get, missionId)
+		local worldId = okMission and type(mission) == "table" and mission.worldId
+		if not worldId or U.ui("InCity") then
+			return
+		end
+		local attr = world and world.CurrentWorldAttribute
+		local here = attr and LocalPlayer:GetAttribute(attr) or U.ui("AreaId")
+		if here == worldId then
+			return
+		end
+		local okNpc, npcId = pcall(function()
+			return quests.giverOf(logic.questForMission(missionId))
+		end)
+		if okNpc and npcId and U.warp(U.npcDest(npcId)) then
+			return
+		end
+		U.travel(worldId)
+	end
+
 	function Runs.startMission(missionId)
+		Runs.toMission(missionId)
 		local service = G.Lobby
 		if service and type(service.OpenMission) == "function" then
 			pcall(service.OpenMission, missionId)
@@ -2123,8 +2146,13 @@ do
 	end
 end
 
-local Team = {}
+local Team = { Skip = {}, Tries = {}, Spots = { alien = Vector3.new(7907.6, 18.7, -278.9) } }
 do
+	function Team.wait(key)
+		local at = Team.Skip[key]
+		return at ~= nil and os.clock() < at
+	end
+
 	function Team.bannerList()
 		local rules, config = G.BannerRules, G.BannerConfig
 		local out = {}
@@ -2215,57 +2243,152 @@ do
 		return best
 	end
 
-	function Team.unlockBanners()
+	function Team.stands(area)
+		local stand = G.SummonStand
+		local out = {}
+		if not stand then
+			return out
+		end
+		local maps = workspace:FindFirstChild("Maps")
+		local root = area and maps and maps:FindFirstChild(area)
+		for _, inst in U.tagged(stand.TAG or "Banner") do
+			if not area or (root and inst:IsDescendantOf(root)) then
+				local ok, part = pcall(stand.partOf, inst)
+				if ok and typeof(part) == "Instance" then
+					table.insert(out, part)
+				end
+			end
+		end
+		return out
+	end
+
+	function Team.near(part, here)
+		local stand = G.SummonStand
+		if not (part and here) then
+			return false
+		end
+		local ok, inside = pcall(stand.isWithinReach, part, here)
+		if ok then
+			return inside == true
+		end
+		return (part.Position - here).Magnitude <= 24
+	end
+
+	function Team.atStand(area)
+		local here = U.pos()
+		for _, part in Team.stands(area) do
+			if Team.near(part, here) then
+				return true
+			end
+		end
+		return false
+	end
+
+	function Team.walkTo(part)
+		local stand = G.SummonStand
+		local character = LocalPlayer.Character
+		local okPose, pose = pcall(stand.pose, part, stand.BUTTON_DISTANCE or 8, { character })
+		local spot = okPose and typeof(pose) == "CFrame" and pose.Position or part.Position + part.CFrame.LookVector * 8
+		U.moveTo(spot, Vector3.new(0, 3, 0))
+		task.wait(0.4)
+		return Team.near(part, U.pos())
+	end
+
+	function Team.toStand()
+		if Team.atStand() then
+			return true
+		end
+		local stand = G.SummonStand
+		if stand and U.ui("InCity") then
+			local ok, part = pcall(stand.cityBanner)
+			if ok and typeof(part) == "Instance" and Team.walkTo(part) then
+				return true
+			end
+		end
+		U.warp("Summon")
+		if Team.atStand() then
+			return true
+		end
+		local stands = Team.stands("champion_city")
+		if #stands > 0 then
+			return Team.walkTo(stands[1])
+		end
+		return #Team.stands() == 0
+	end
+
+	function Team.lockedBanner()
 		local rules = G.BannerRules
 		if not rules or U.mode() ~= "overworld" then
-			return
+			return nil
 		end
 		for _, banner in Team.bannerList() do
 			local progress = Team.progress()
 			if not rules.isUnlocked(banner.id, progress) then
 				local ok, can = pcall(rules.canUnlock, banner.id, progress)
-				if ok and can == true and not Run.Bad["b:" .. banner.id] then
-					local success = U.invoke("UnlockBanner", banner.id)
-					if not success then
-						Run.Bad["b:" .. banner.id] = os.clock() + 60
-					end
-					task.wait(1)
+				if ok and can == true and not Team.wait("b:" .. banner.id) then
+					return banner.id
 				end
 			end
 		end
 	end
 
-	function Team.summon(opts)
-		local rules, config, storage, balance = G.BannerRules, G.BannerConfig, G.StorageConfig, G.Balance
+	function Team.unlockBanners()
+		local id = Team.lockedBanner()
+		local config = G.BannerConfig
+		local worldId = id and config[id] and config[id].world
+		if not worldId then
+			return false
+		end
+		Team.Tries["b:" .. id] = (Team.Tries["b:" .. id] or 0) + 1
+		Team.Skip["b:" .. id] = os.clock() + math.min(90 * Team.Tries["b:" .. id], 1800)
+		if U.ui("AreaId") ~= worldId and not U.travel(worldId) then
+			return true
+		end
+		local stands = Team.stands(worldId)
+		local spot = Team.Spots[worldId]
+		if #stands == 0 and spot then
+			U.moveTo(spot, Vector3.new(0, 3, 12))
+			task.wait(0.5)
+			stands = Team.stands(worldId)
+		end
+		if #stands == 0 then
+			U.warp("WorldSpawn")
+			stands = Team.stands(worldId)
+		end
+		if stands[1] and not Team.near(stands[1], U.pos()) then
+			Team.walkTo(stands[1])
+		end
+		local ok = U.invoke("UnlockBanner", id)
+		if ok then
+			Team.Skip["b:" .. id] = nil
+			Team.Tries["b:" .. id] = nil
+			U.notify("Unlocked " .. Farm.worldName(worldId) .. " summon")
+		end
+		return true
+	end
+
+	function Team.pullPlan(opts)
+		local rules, config, storage = G.BannerRules, G.BannerConfig, G.StorageConfig
 		if not rules or not config or not storage or U.mode() ~= "overworld" then
-			return 3
-		end
-		if not opts and Flags.AutoProgress then
-			return 3
-		end
-		if opts or Flags.AutoUnlockBanners then
-			Team.unlockBanners()
-		end
-		if not opts and not Flags.AutoSummon then
-			return 2
+			return nil, 3
 		end
 		local seasonPass = G.SeasonPass
 		if seasonPass and seasonPass.LIVE_ATTRIBUTE and workspace:GetAttribute(seasonPass.LIVE_ATTRIBUTE) == nil then
-			return 3
+			return nil, 3
 		end
-		local bannerId = opts and opts.bannerId or Team.bannerByName(Flags.Banner)
-		if not bannerId or Flags.Banner == "Latest" and not (opts and opts.bannerId) then
+		local bannerId = opts.bannerId or Team.bannerByName(Flags.Banner)
+		if not bannerId or Flags.Banner == "Latest" and not opts.bannerId then
 			bannerId = Team.latestBanner()
 		end
 		local banner = bannerId and config[bannerId]
 		if not banner or not rules.isUnlocked(bannerId, Team.progress()) then
-			return 5
+			return nil, 5
 		end
 		local champs = U.champions()
 		local capacity = U.data("ChampionStorageCapacity")
 		if not storage.canSummon(champs, capacity) then
 			Team.Full = true
-			return 5, "full"
+			return nil, 5, "full"
 		end
 		Team.Full = false
 		local vip = false
@@ -2279,9 +2402,9 @@ do
 			local ok, value = pcall(liveRules.multiplier, U.peek(liveService.Running), "banner_pull_cost", bannerId)
 			mult = ok and value or nil
 		end
-		local cost = rules.pullCost(banner, vip, mult)
+		local cost = math.max(rules.pullCost(banner, vip, mult), 1)
 		local currency = banner.pullCurrency or "gems"
-		local budget = U.count(currency) - (opts and opts.keep or tonumber(Flags.KeepGems) or 0)
+		local budget = U.count(currency) - (opts.keep or 0)
 		local extra = 0
 		local repairRules = G.RepairRules
 		if repairRules and repairRules.extraPulls then
@@ -2290,19 +2413,65 @@ do
 		end
 		local maxPulls = rules.maxPulls(banner, extra)
 		local room = storage.room and storage.room(champs, capacity) or maxPulls
-		local count = opts and opts.count or (Flags.SummonCount == "Single" and 1 or maxPulls)
-		count = math.min(count, math.max(1, room), math.floor(budget / math.max(cost, 1)))
+		local count = opts.count or (Flags.SummonCount == "Single" and 1 or maxPulls)
+		count = math.min(count, math.max(1, room), math.floor(budget / cost))
 		if count < 1 or not rules.isPullCount(banner, count, extra) then
+			return nil, 5
+		end
+		return { bannerId = bannerId, count = count, cost = cost, full = math.floor(budget / cost) >= maxPulls }
+	end
+
+	function Team.wantPull(keep)
+		if Team.wait("pull") then
+			return false
+		end
+		local plan = Team.pullPlan({ keep = keep })
+		return plan ~= nil and (plan.full or Team.atStand())
+	end
+
+	function Team.summon(opts)
+		local auto = not opts
+		opts = opts or {}
+		if auto then
+			if Flags.AutoUnlockBanners and not Flags.AutoProgress and Team.lockedBanner() and U.claim("summon") then
+				Team.unlockBanners()
+				U.release("summon")
+				return 1
+			end
+			if not Flags.AutoSummon then
+				return 2
+			end
+			if Flags.AutoProgress and Flags.APGems ~= false then
+				return 3
+			end
+			opts.keep = tonumber(Flags.KeepGems) or 0
+		end
+		local plan, delay, state = Team.pullPlan(opts)
+		if not plan then
+			return delay, state
+		end
+		if auto and not U.claim("summon") then
+			return 1
+		end
+		local ready = Team.toStand()
+		if auto then
+			U.release("summon")
+		end
+		if not ready then
+			Team.Tries.pull = (Team.Tries.pull or 0) + 1
+			Team.Skip.pull = os.clock() + math.min(30 * Team.Tries.pull, 900)
 			return 5
 		end
-		local booster = not opts and Team.boosterId(Flags.Booster) or nil
+		local booster = auto and Team.boosterId(Flags.Booster) or nil
+		local balance = G.Balance
 		local full = balance and balance.Summons and balance.Summons.MAX_PULL_COUNT or 10
-		if booster and (U.count(booster) < 1 or count < full) then
+		if booster and (U.count(booster) < 1 or plan.count < full) then
 			booster = nil
 		end
-		local result = U.invoke("PullFromBanner", bannerId, count, booster)
+		local result = U.invoke("PullFromBanner", plan.bannerId, plan.count, booster)
 		if type(result) == "table" and type(result.results) == "table" then
 			Stat.Pulls += #result.results
+			Team.Tries.pull = nil
 			local stopAt = Flags.SummonStop
 			local hit
 			for _, entry in result.results do
@@ -2317,15 +2486,17 @@ do
 					end
 				end
 			end
-			if hit and not opts then
+			Team.Dirty = true
+			if hit and auto then
 				SetFlags.AutoSummon(false)
 				U.notify("Pulled " .. U.champName(hit) .. ", summon stopped")
 			end
 			return tonumber(Flags.SummonGap) or 1
 		end
+		Team.Tries.pull = (Team.Tries.pull or 0) + 1
+		Team.Skip.pull = os.clock() + math.min(20 * Team.Tries.pull, 900)
 		return 4
 	end
-
 	function Team.element(champ)
 		local def = champ and U.def(champ.id)
 		return def and def.element
@@ -2367,37 +2538,147 @@ do
 		return out
 	end
 
-	function Team.equipBest()
+	function Team.potential(champ, cap)
+		local ranking, levels = G.Ranking, G.LevelConfig
+		if not champ then
+			return 0
+		end
+		if ranking and levels and levels.getTotalXPRequiredForLevel then
+			local ok, value = pcall(function()
+				local copy = table.clone(champ)
+				copy.total_xp = math.max(champ.total_xp or 0, levels.getTotalXPRequiredForLevel(champ, cap))
+				return ranking.score(copy)
+			end)
+			if ok and tonumber(value) then
+				return value
+			end
+		end
+		return U.score(champ)
+	end
+
+	function Team.pick()
 		local ranking, rules = G.Ranking, G.ChampionRules
-		if not ranking or U.ui("TeamChangeBlock") then
-			return 5
+		local champs = U.champions()
+		local slots = tonumber(U.data("EquipSlots"))
+		if not ranking or not slots or next(champs) == nil then
+			return nil
+		end
+		local _, cap = Team.caps()
+		local value = {}
+		local ideal = {}
+		for uid, champ in champs do
+			value[uid] = Team.potential(champ, cap)
+			local copy = table.clone(champ)
+			local levels = G.LevelConfig
+			local ok, xp = pcall(levels.getTotalXPRequiredForLevel, champ, cap)
+			copy.total_xp = ok and math.max(champ.total_xp or 0, xp) or champ.total_xp
+			ideal[uid] = copy
+		end
+		local core = {}
+		for _, uid in Team.Core or U.equipped() do
+			if champs[uid] and #core < slots then
+				table.insert(core, uid)
+			end
+		end
+		local ok, best = pcall(ranking.pickBest, ideal, slots, core)
+		if not ok or type(best) ~= "table" or #best == 0 then
+			return core
+		end
+		local margin = 1 + (tonumber(Flags.TeamSwap) or 25) / 100
+		local inCore = {}
+		for _, uid in core do
+			inCore[uid] = true
+		end
+		for _, uid in best do
+			if not inCore[uid] then
+				if #core < slots then
+					table.insert(core, uid)
+					inCore[uid] = true
+				else
+					local weakest, low
+					for index, member in core do
+						if not low or value[member] < low then
+							weakest, low = index, value[member]
+						end
+					end
+					if weakest and value[uid] >= low * margin then
+						local trial = table.clone(core)
+						trial[weakest] = uid
+						if not (rules and rules.teamBlock and rules.teamBlock(champs, trial)) then
+							inCore[core[weakest]] = nil
+							core = trial
+							inCore[uid] = true
+							U.notify("Team: " .. U.champName(champs[uid]) .. " joins")
+						end
+					end
+				end
+			end
+		end
+		return core
+	end
+
+	function Team.caps()
+		local cap = G.LevelCap
+		local cleared = U.cleared()
+		local okSoft, soft = pcall(cap.forCleared, cleared)
+		local okHard, hard = pcall(cap.hardForCleared, cleared)
+		soft = okSoft and tonumber(soft) or 10
+		return soft, okHard and tonumber(hard) or soft + 10
+	end
+
+	function Team.lineup()
+		if Flags.TeamStable == false then
+			local ranking = G.Ranking
+			local ok, best = pcall(ranking.pickBest, U.champions(), U.data("EquipSlots"), U.equipped())
+			return ok and type(best) == "table" and best or nil
 		end
 		local champs = U.champions()
-		local slots = U.data("EquipSlots")
-		local current = U.equipped()
-		if not slots or next(champs) == nil then
+		local valid = Team.Core ~= nil
+		for _, uid in Team.Core or {} do
+			if not champs[uid] then
+				valid = false
+			end
+		end
+		if not valid or Team.Dirty or #Team.Core < (tonumber(U.data("EquipSlots")) or 0) or os.clock() > (Team.PickAt or 0) then
+			Team.Dirty = false
+			Team.PickAt = os.clock() + 120
+			Team.Core = Team.pick()
+		end
+		return Team.Core
+	end
+
+	function Team.equipBest()
+		if U.ui("TeamChangeBlock") then
 			return 5
 		end
-		local ok, best = pcall(ranking.pickBest, champs, slots, current)
-		if not ok or type(best) ~= "table" or #best == 0 then
+		local rules = G.ChampionRules
+		local champs = U.champions()
+		local current = U.equipped()
+		local best = Team.lineup()
+		if type(best) ~= "table" or #best == 0 then
 			return 5
 		end
 		best = Team.applyHold(champs, best)
+		local have = {}
+		for _, uid in current do
+			have[uid] = true
+		end
 		local same = #best == #current
-		if same then
-			for index, uid in best do
-				if current[index] ~= uid then
-					same = false
-					break
-				end
+		for _, uid in best do
+			if not have[uid] then
+				same = false
 			end
 		end
 		if same then
 			return 8
 		end
+		if os.clock() - (Team.EquipAt or -100) < 6 then
+			return 3
+		end
 		if rules and rules.teamBlock and rules.teamBlock(champs, best) then
 			return 10
 		end
+		Team.EquipAt = os.clock()
 		U.fire("SetEquippedChampions", best)
 		return 8
 	end
@@ -2433,7 +2714,20 @@ do
 		for _, uid in U.equipped() do
 			set[uid] = true
 		end
+		for _, uid in Team.Core or {} do
+			set[uid] = true
+		end
 		return set
+	end
+
+	function Team.members()
+		local list = table.clone(Team.Core or {})
+		for _, uid in U.equipped() do
+			if not table.find(list, uid) then
+				table.insert(list, uid)
+			end
+		end
+		return list
 	end
 
 	function Team.dismantle(force)
@@ -2505,49 +2799,57 @@ do
 		end
 		local cap = levelCap.hardForCleared(U.cleared())
 		local allowed = force and {} or U.set(Flags.FeedItems)
+		local useLevelUps = force or Flags.FeedLevelUps
 		local champs = U.champions()
 		local targets = {}
 		if Flags.FeedTarget == "Lowest Level" and not force then
-			for uid, champ in champs do
+			for uid in champs do
 				table.insert(targets, uid)
 			end
-			table.sort(targets, function(a, b)
-				return (champs[a].total_xp or 0) < (champs[b].total_xp or 0)
-			end)
 		else
-			targets = table.clone(U.equipped())
+			targets = Team.members()
+		end
+		table.sort(targets, function(a, b)
+			local ca, cb = champs[a], champs[b]
+			return (ca and ca.total_xp or 0) < (cb and cb.total_xp or 0)
+		end)
+		local top = 0
+		for _, uid in targets do
+			if champs[uid] then
+				top = math.max(top, levelConfig.resolve(champs[uid]).level)
+			end
 		end
 		for _, uid in targets do
 			local champ = champs[uid]
-			if champ then
-				local level = levelConfig.resolve(champ).level
-				if level < cap then
-					local foods = {}
-					local any = false
-					for itemId, amount in U.items() do
-						local have = tonumber(amount) or 0
-						if have > 0 and defs.isFeedable(itemId) and (next(allowed) == nil or allowed[U.itemName(itemId)]) and not defs.getLevelUp(itemId) then
-							local ok = feedConfig.canUseFood(champ, itemId, cap)
-							if ok then
-								local okNeed, need = pcall(feedConfig.getFoodCountToCap, champ, itemId, cap, any and foods or nil)
-								need = okNeed and tonumber(need) or 0
-								local amountToUse = math.min(have, need)
-								if amountToUse > 0 then
-									foods[itemId] = amountToUse
-									any = true
-								end
+			local level = champ and levelConfig.resolve(champ).level or cap
+			local goal = math.min(cap, math.max(top, level + 5))
+			if champ and level < cap then
+				local foods = {}
+				local any = false
+				for itemId, amount in U.items() do
+					local have = tonumber(amount) or 0
+					local levelUp = defs.getLevelUp(itemId)
+					if have > 0 and defs.isFeedable(itemId) and (not levelUp or useLevelUps) and (levelUp or next(allowed) == nil or allowed[U.itemName(itemId)]) then
+						local ok = feedConfig.canUseFood(champ, itemId, goal, any and foods or nil)
+						if ok then
+							local okNeed, need = pcall(feedConfig.getFoodCountToCap, champ, itemId, goal, any and foods or nil)
+							need = okNeed and tonumber(need) or 0
+							local amountToUse = math.min(have, need)
+							if amountToUse > 0 then
+								foods[itemId] = amountToUse
+								any = true
 							end
 						end
 					end
-					if any then
-						local okPlan, plan = pcall(feedConfig.resolve, champ, foods, cap)
-						if okPlan and type(plan) == "table" and plan.xpGranted > 0 then
-							local result = U.invoke("FeedChampion", uid, foods)
-							if type(result) == "table" and result.success then
-								return 1.5
-							end
-							return 8
+				end
+				if any then
+					local okPlan, plan = pcall(feedConfig.resolve, champ, foods, goal)
+					if okPlan and type(plan) == "table" and plan.xpGranted > 0 then
+						local result = U.invoke("FeedChampion", uid, foods)
+						if type(result) == "table" and result.success then
+							return 1.5
 						end
+						return 8
 					end
 				end
 			end
@@ -2579,7 +2881,7 @@ do
 				end
 			end
 		else
-			targets = table.clone(U.equipped())
+			targets = Team.members()
 		end
 		for _, uid in targets do
 			local ok, donors = pcall(rules.autoFill, champs, uid, isEquipped, {})
@@ -2607,7 +2909,7 @@ do
 		return 15
 	end
 
-	function Team.evolve(force, reserve)
+	function Team.evolve(force, reserve, anyone)
 		if not (Flags.AutoEvolve or force) then
 			return 1
 		end
@@ -2619,13 +2921,15 @@ do
 			return 5
 		end
 		local champs = U.champions()
-		local any = Flags.EvolveTarget == "Any" or force
-		local list = any and {} or table.clone(U.equipped())
+		local any = Flags.EvolveTarget == "Any" and not force or anyone
+		local list = Team.members()
 		local items = table.clone(U.items())
 		items.gold = math.max(0, (tonumber(items.gold) or 0) - (reserve or 0))
 		if any then
 			for uid in champs do
-				table.insert(list, uid)
+				if not table.find(list, uid) then
+					table.insert(list, uid)
+				end
 			end
 		end
 		for _, uid in list do
@@ -3214,7 +3518,7 @@ do
 		elseif kind == "stat" then
 			if obj.stat == "TotalEvolutions" then
 				Auto.say("Quest: evolving")
-				if Team.evolve(true, 0) >= 15 then
+				if Team.evolve(true, 0, true) >= 15 then
 					Auto.skip(key, 120)
 				end
 				return 2
@@ -3450,7 +3754,9 @@ do
 			end
 		elseif norm == "summon" then
 			Auto.say("Tutorial summon")
-			Team.unlockBanners()
+			if Team.lockedBanner() then
+				Team.unlockBanners()
+			end
 			local rules = G.BannerRules
 			local okStart, start = pcall(rules.startingBannerId)
 			Team.summon({ bannerId = okStart and start or "alien", count = tutorial.PULLS or 2, keep = 0 })
@@ -3625,6 +3931,19 @@ do
 		if Auto.repairs(reserve) then
 			return 1
 		end
+		if Team.lockedBanner() then
+			Auto.say("Unlocking summon")
+			Team.unlockBanners()
+			return 1
+		end
+		if Flags.APGems ~= false and Team.wantPull(tonumber(Flags.APKeepGems) or 0) then
+			Auto.say("Summoning")
+			local _, state = Team.summon({ keep = tonumber(Flags.APKeepGems) or 0 })
+			if state == "full" then
+				Team.Full = true
+			end
+			return 1
+		end
 		local gate = Auto.gate()
 		if gate and Flags.APBosses ~= false and Runs.gateOpen(gate) and Auto.ready(gate, team) and not Auto.skipped("boss:" .. gate) then
 			return Auto.boss(gate, team)
@@ -3684,7 +4003,6 @@ do
 				task.spawn(Rewards.redeem, Rewards.Codes, true)
 			end
 		end
-		Team.unlockBanners()
 		Team.equipBest()
 		Team.feed(true)
 		local team = Auto.team()
@@ -3701,15 +4019,12 @@ do
 				U.invoke("SetChampionLocks", changes)
 			end
 		end
-		if Flags.APGems ~= false then
-			local _, state = Team.summon({ keep = tonumber(Flags.APKeepGems) or 0 })
-			if state == "full" then
-				if Flags.APDismantle then
-					Team.dismantle(true)
-				elseif os.clock() - (Auto.FullAt or -1000) > 1800 then
-					Auto.FullAt = os.clock()
-					U.notify("Storage full, turn on Clear Storage to keep summoning")
-				end
+		if Flags.APGems ~= false and Team.Full then
+			if Flags.APDismantle then
+				Team.dismantle(true)
+			elseif os.clock() - (Auto.FullAt or -1000) > 1800 then
+				Auto.FullAt = os.clock()
+				U.notify("Storage full, turn on Clear Storage to keep summoning")
 			end
 		end
 		if Flags.APAscend then
@@ -4242,6 +4557,8 @@ do
 	local Evolve = GrowPage:Section({ Name = "Evolve", Side = "Right" })
 
 	TeamSection:Toggle({ Name = "Equip Best", Flag = "AutoEquip", Default = false })
+	TeamSection:Toggle({ Name = "Stable Team", Flag = "TeamStable", Default = true })
+	TeamSection:Slider({ Name = "Swap When Better", Flag = "TeamSwap", Min = 5, Max = 100, Default = 25, Suffix = "%" })
 	Safety:Toggle({ Name = "Keep Shiny", Flag = "KeepShiny", Default = true })
 	Safety:Toggle({ Name = "Keep Starred", Flag = "KeepStarred", Default = true })
 	Safety:Toggle({ Name = "Keep Top Traits", Flag = "KeepTraited", Default = true })
@@ -4256,6 +4573,7 @@ do
 	Feed:Dropdown({ Name = "Feed", Flag = "FeedTarget", Options = { "Team", "Lowest Level" }, Default = "Team" })
 	Feed:Dropdown({ Name = "Fruits", Flag = "FeedItems", Options = fruitNames, Default = {}, Multi = true })
 	Feed:Toggle({ Name = "Buy Fruit", Flag = "FeedBuy", Default = false })
+	Feed:Toggle({ Name = "Use Level Ups", Flag = "FeedLevelUps", Default = false })
 	Ascend:Toggle({ Name = "Auto Ascend", Flag = "AutoAscend", Default = false })
 	Ascend:Dropdown({ Name = "Ascend", Flag = "AscendTarget", Options = { "Team", "Any" }, Default = "Team" })
 	Ascend:Dropdown({ Name = "Min Rarity", Flag = "AscendMin", Options = rarities, Default = "Legendary" })
