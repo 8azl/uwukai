@@ -1,4 +1,4 @@
- local Library
+local Library
 do
 	local src
 	if isfile and isfile("uwukai/ui/Uwukai.luau") then
@@ -680,47 +680,53 @@ do
 	end
 
 	function Squad.drop(uuid, spots)
-		local placer = Core.client("PlacementServiceClient")
-		if not (placer and Hook.install() and type(placer.register_placement_action) == "function") then
-			if U.once("nohook", 30) then
-				U.notify("Auto Place needs hookfunction")
-			end
+		local placement = Core.core("PlacementCore")
+		local Units = Core.data("Units")
+		local roster = Core.client("UnitCollectionServiceClient")
+		local ok, info = Core.try(roster, "get_equipped_unit_by_uuid", uuid)
+		local def = ok and info and Units and Units[info.unit_id]
+		if not (def and placement and type(placement.raycast) == "function") then
 			return nil
 		end
 		local count = #Squad.mine()
-		local spot
 		Run.Recent = Run.Recent or {}
-		pcall(function()
-			placer.register_placement_action("place_unit", { equipped_unit_uuid = uuid })
-			for i = 1, math.min(#spots, 24) do
-				if not (placer.model and Run.Alive) then
-					return
-				end
-				Hook.Probe = spots[i].pos
-				RunService.RenderStepped:Wait()
-				RunService.RenderStepped:Wait()
-				if placer.can_place and placer.p and placer.equipped_unit_uuid == uuid then
-					spot = placer.p
-					placer.on_place()
-					return
-				end
-				table.insert(Run.Recent, { pos = spots[i].pos, expires = os.clock() + 15 })
+		for i = 1, math.min(#spots, 48) do
+			if not Run.Alive then
+				return nil
 			end
-		end)
-		Hook.Probe = nil
-		if not spot then
-			pcall(placer.cleanup_placement)
-			return nil
+			local raw = spots[i].pos
+			local hit = placement.raycast(raw + Vector3.new(0, 60, 0), Vector3.new(0, -120, 0))
+			local pos = hit and hit.Position
+			if pos and type(placement.is_valid_raycast_hit) == "function" and not placement.is_valid_raycast_hit(hit.Instance, def) then
+				pos = nil
+			end
+			local dir = spots[i].dir
+			if pos and def.road_unit then
+				local gap, road, at = placement.get_road_spot(pos)
+				if gap and gap <= (placement.ROAD_DISTANCE or 2.5) and at then
+					pos = Vector3.new(at.X, pos.Y, at.Z)
+					dir = road or dir
+				else
+					pos = nil
+				end
+			end
+			local look = dir and Vector3.new(dir.X, 0, dir.Z)
+			if look and look.Magnitude < 1e-3 then
+				look = nil
+			end
+			if pos and U.call("spawn_unit", uuid, CFrame.lookAt(pos, pos + (look and look.Unit or Vector3.new(0, 0, -1)))) then
+				local started = os.clock()
+				while os.clock() - started < 2 and #Squad.mine() <= count do
+					task.wait(0.05)
+				end
+				if #Squad.mine() > count then
+					table.insert(Run.Recent, { pos = pos, expires = os.clock() + 4 })
+					return pos
+				end
+			end
+			table.insert(Run.Recent, { pos = raw, expires = os.clock() + 15 })
 		end
-		local started = os.clock()
-		while os.clock() - started < 2 and #Squad.mine() <= count do
-			task.wait(0.05)
-		end
-		if #Squad.mine() <= count then
-			return nil
-		end
-		table.insert(Run.Recent, { pos = spot, expires = os.clock() + 4 })
-		return spot
+		return nil
 	end
 
 	function Squad.place(cash)
@@ -1151,7 +1157,7 @@ end
 do
 	local FOLDER = "uwukai/AnimeAdventures"
 	local RINGS = { { 0, 0 } }
-	for _, r in { 0.75, 1.5, 2.5 } do
+	for _, r in { 0.75, 1.5, 2.5, 4, 6 } do
 		for a = 0, 7 do
 			table.insert(RINGS, { math.cos(a * math.pi / 4) * r, math.sin(a * math.pi / 4) * r })
 		end
