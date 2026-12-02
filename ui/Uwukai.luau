@@ -1,6 +1,3 @@
-
--- ts
-
 if getgenv().Uwukai and getgenv().Uwukai.Unload then
 	getgenv().Uwukai:Unload()
 end
@@ -3366,7 +3363,7 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		listRow:SetVisible(keybind.ShowInBinds)
 	end)
 	Library:Connect(UserInputService.InputBegan, function(input, processed)
-		if keybind.Locked or Library.PromptOpen then
+		if keybind.Locked then
 			return
 		end
 
@@ -4867,7 +4864,7 @@ function Library:Window(options, ...)
 			return
 		end
 
-		if input.KeyCode == Library.MenuKeybind and not Library.MenuKeyListening and not Library.PromptOpen then
+		if input.KeyCode == Library.MenuKeybind and not Library.MenuKeyListening then
 			window:SetOpen(not window.IsOpen)
 		end
 	end)
@@ -6766,218 +6763,6 @@ Library:Connect(RunService.Heartbeat, function()
 		Library:ApplyThemeInstant()
 	end
 end)
-Library.DiscordLink = "https://discord.gg/tUv2R3c6KC"
-Library.PromptOpen = false
-function Library:DiscordPrompt()
-	if Library.PromptOpen then
-		return
-	end
-
-	Library.PromptOpen = true
-
-	local link = Library.DiscordLink
-	local cardWidth = 340
-	local cardHeight = 196
-	local z = 1000
-	local released = false
-	local done = false
-
-	local function copyLink()
-		local copy = setclipboard or toclipboard or set_clipboard or (Clipboard and Clipboard.set) or (syn and syn.write_clipboard)
-
-		if type(copy) ~= "function" then
-			return false
-		end
-
-		return (pcall(copy, link))
-	end
-
-	local copied = copyLink()
-	local overlay = newFrame({
-		Parent = Library.Holder.Instance,
-		Size = UDim2.new(1, 0, 1, 0),
-		RawColor = Color3.new(0, 0, 0),
-		Transparency = 0.65,
-		Z = z
-	})
-
-	Library.PromptFrame = overlay
-	overlay.Instance.Active = true
-	Library.TouchShields[overlay.Instance] = z
-
-	local sink = newHitbox(overlay.Instance, z + 1)
-
-	sink.Instance.Modal = true
-
-	local card = newFrame({
-		Parent = overlay.Instance,
-		Anchor = Vector2.new(0.5, 0.5),
-		Pos = UDim2.new(0.5, 0, 0.5, 0),
-		Size = UDim2.fromOffset(cardWidth, cardHeight),
-		Color = "Background",
-		Round = 15,
-		Z = z + 2
-	})
-
-	card.Instance.Active = true
-	Library:Create("UIStroke", {
-		Parent = card.Instance,
-		Color = Library.Theme.Line,
-		Thickness = 1
-	}):AddToTheme({
-		Color = "Line"
-	})
-
-	local cardScale = Library:Create("UIScale", {
-		Parent = card.Instance,
-		Scale = 1
-	})
-
-	newImage({
-		Parent = card.Instance,
-		Icon = "users",
-		Pos = UDim2.fromOffset(20, 22),
-		Size = UDim2.fromOffset(20, 20),
-		Color = "Accent",
-		Z = z + 3
-	})
-
-	local title = newLabel({
-		Parent = card.Instance,
-		Text = "Join the Discord",
-		TextSize = 20,
-		Pos = UDim2.fromOffset(50, 20),
-		Size = UDim2.new(1, -70, 0, 24),
-		Z = z + 3
-	})
-
-	title.Instance.FontFace = Library.TitleFont
-	newLabel({
-		Parent = card.Instance,
-		Text = copied and "The invite link was copied to your clipboard. Press OK to continue." or "Copy the invite link below, then press OK to continue.",
-		TextSize = 14,
-		Wrapped = true,
-		Pos = UDim2.fromOffset(20, 54),
-		Size = UDim2.new(1, -40, 0, 38),
-		Color = "DimText",
-		YAlign = Enum.TextYAlignment.Top,
-		Z = z + 3
-	})
-
-	local pill = newFrame({
-		Parent = card.Instance,
-		Pos = UDim2.fromOffset(20, 100),
-		Size = UDim2.new(1, -40, 0, 34),
-		Color = "ElementAlt",
-		Round = 6,
-		Z = z + 3
-	})
-
-	Library:Create("UIStroke", {
-		Parent = pill.Instance,
-		Color = Library.Theme.Line,
-		Thickness = 1
-	}):AddToTheme({
-		Color = "Line"
-	})
-	Library:Create("TextBox", {
-		Parent = pill.Instance,
-		Name = "\0",
-		FontFace = Library.Font,
-		Text = link,
-		TextSize = 14,
-		TextEditable = false,
-		ClearTextOnFocus = false,
-		BackgroundTransparency = 1,
-		Size = UDim2.new(1, 0, 1, 0),
-		TextXAlignment = Enum.TextXAlignment.Center,
-		ZIndex = z + 4,
-		BorderSizePixel = 0,
-		TextColor3 = Library.Theme.Text
-	}):AddToTheme({
-		TextColor3 = "Text"
-	})
-
-	local box = newFrame({
-		Parent = card.Instance,
-		Pos = UDim2.fromOffset(20, 146),
-		Size = UDim2.new(1, -40, 0, 30),
-		Clips = true,
-		Color = "Element",
-		Round = 6,
-		Z = z + 3
-	})
-
-	newLabel({
-		Parent = box.Instance,
-		Text = "OK",
-		Size = UDim2.new(1, 0, 1, 0),
-		Align = Enum.TextXAlignment.Center,
-		Z = z + 5
-	})
-
-	local function fit()
-		if not IsMobile then
-			cardScale.Instance.Scale = 1
-
-			return
-		end
-
-		local viewport = workspace.CurrentCamera.ViewportSize
-		local target = math.min(1, viewport.X * 0.9 / cardWidth, viewport.Y * 0.85 / cardHeight)
-
-		cardScale.Instance.Scale = target / Library.GetScreenScale()
-	end
-
-	fit()
-	Library:Connect(Library.UIScale.Instance:GetPropertyChangedSignal("Scale"), fit)
-	Library:Connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), fit)
-
-	local function dismiss()
-		if done then
-			return
-		end
-
-		done = true
-		ripple(box.Instance)
-		copyLink()
-		Library.TouchShields[overlay.Instance] = nil
-		released = true
-		card:Tween({
-			Position = UDim2.new(0.5, 0, 0.5, -14)
-		}, TweenInfo.new(0.25, Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
-		overlay:FadeDescendants(false, function()
-			Library.PromptOpen = false
-			Library.PromptFrame = nil
-			overlay.Instance:Destroy()
-		end)
-	end
-
-	newHitbox(box.Instance, z + 6):Connect("MouseButton1Down", dismiss)
-	card.Instance.Position = UDim2.new(0.5, 0, 0.5, 14)
-	card:Tween({
-		Position = UDim2.new(0.5, 0, 0.5, 0)
-	}, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out))
-	overlay:FadeDescendants(true)
-
-	while not released and Library.Holder.Instance.Parent do
-		task.wait(0.1)
-	end
-end
-
 getgenv().Uwukai = Library
-
-local promptOk, promptError = pcall(Library.DiscordPrompt, Library)
-
-if not promptOk then
-	warn(promptError)
-
-	if Library.PromptFrame then
-		Library.PromptFrame.Instance:Destroy()
-		Library.PromptFrame = nil
-	end
-
-	Library.PromptOpen = false
-end
 
 return Library
