@@ -1,4 +1,4 @@
-if getgenv().Uwukai and getgenv().Uwukai.Unload then
+ if getgenv().Uwukai and getgenv().Uwukai.Unload then
 	getgenv().Uwukai:Unload()
 end
 
@@ -292,6 +292,32 @@ Library.ThemeDirty = false
 Library.Directory = "uwukai"
 Library.ConfigFolder = "uwukai/Configs"
 Library.AssetsFolder = "uwukai/Assets"
+Library.IconBase = "https://raw.githubusercontent.com/8azl/uwukai/main/assets/icons/"
+Library.IconVersion = "v1"
+Library.IconFolder = "uwukai/icons/" .. Library.IconVersion
+Library.IconAlias = {
+	["sprout"] = "farm", ["swords"] = "combat", ["sword"] = "combat", ["gauge"] = "stats",
+	["gem"] = "fruits", ["settings"] = "settings", ["sliders-horizontal"] = "system", ["map"] = "travel",
+	["map-pin"] = "teleport", ["compass"] = "world", ["user"] = "player", ["users"] = "roster",
+	["gift"] = "rewards", ["shopping-cart"] = "shop", ["tag"] = "sell", ["route"] = "progress",
+	["rocket"] = "progress", ["sparkles"] = "summon", ["wand-sparkles"] = "traits", ["crosshair"] = "hunt",
+	["list-checks"] = "story", ["bell"] = "alerts", ["eye"] = "visuals", ["scan-eye"] = "visuals",
+	["pickaxe"] = "mining", ["hammer"] = "build", ["coins"] = "money", ["shield"] = "gear",
+	["shield-half"] = "gear", ["refresh-cw"] = "cycle", ["footprints"] = "run", ["layers"] = "macro",
+	["clock"] = "clock", ["triangle-alert"] = "risky", ["palette"] = "skins", ["zap"] = "abilities",
+	["house"] = "lobby"
+}
+Library.OwnIcons = {
+	farm = true, combat = true, stats = true, fruits = true, raids = true, misc = true,
+	settings = true, system = true, travel = true, teleport = true, world = true, player = true,
+	roster = true, shop = true, sell = true, progress = true, rewards = true, summon = true,
+	traits = true, hunt = true, story = true, alerts = true, visuals = true, mining = true,
+	forge = true, gear = true, cycle = true, reroll = true, lobby = true, run = true,
+	macro = true, queue = true, clock = true, parry = true, abilities = true, skins = true,
+	risky = true, money = true, build = true
+}
+Library.LoadedIcons = {}
+Library.IconWaiters = {}
 
 if isfolder and not isfolder(Library.Directory) then
 	makefolder(Library.Directory)
@@ -303,6 +329,14 @@ end
 
 if isfolder and not isfolder(Library.AssetsFolder) then
 	makefolder(Library.AssetsFolder)
+end
+
+if isfolder and not isfolder("uwukai/icons") then
+	makefolder("uwukai/icons")
+end
+
+if isfolder and not isfolder(Library.IconFolder) then
+	makefolder(Library.IconFolder)
 end
 
 Library.Animation = {
@@ -445,6 +479,12 @@ Library.RestingValues = setmetatable({}, {
 Library.FadeTokens = setmetatable({}, {
 	__mode = "k"
 })
+Library.FadeOwners = setmetatable({}, {
+	__mode = "k"
+})
+Library.FadeTweens = setmetatable({}, {
+	__mode = "k"
+})
 function Library:CaptureResting(target, property)
 	local values = Library.RestingValues[target]
 
@@ -482,21 +522,60 @@ function Library:StampResting(target, property, value)
 
 	values[property] = value
 end
-function Library:Fade(property, visible, target)
+function Library:FadeBusy(target, property, owner)
+	local owners = Library.FadeOwners[target]
+	local current = owners and owners[property]
+
+	return current ~= nil and current ~= owner and Library.FadeTokens[current.Root] == current.Token
+end
+function Library:SettleFade(target, property)
+	local tweens = Library.FadeTweens[target]
+	local tween = tweens and tweens[property]
+
+	if tween then
+		tweens[property] = nil
+		tween:Cancel()
+	end
+end
+function Library:Fade(property, visible, target, owner)
 	local instance = target or self.Instance
 	local resting = Library:CaptureResting(instance, property)
+	local tween
+
+	if owner then
+		local owners = Library.FadeOwners[instance]
+
+		if not owners then
+			owners = {}
+			Library.FadeOwners[instance] = owners
+		end
+
+		owners[property] = owner
+	end
 
 	if visible then
 		instance[property] = 1
-
-		return Library:Tween({
+		tween = Library:Tween({
 			[property] = resting
+		}, nil, instance)
+	else
+		tween = Library:Tween({
+			[property] = 1
 		}, nil, instance)
 	end
 
-	return Library:Tween({
-		[property] = 1
-	}, nil, instance)
+	if owner then
+		local tweens = Library.FadeTweens[instance]
+
+		if not tweens then
+			tweens = {}
+			Library.FadeTweens[instance] = tweens
+		end
+
+		tweens[property] = tween
+	end
+
+	return tween
 end
 function Library:FadeDescendants(visible, onDone)
 	local instance = self.Instance
@@ -504,6 +583,10 @@ function Library:FadeDescendants(visible, onDone)
 	Library.FadeTokens[instance] = (Library.FadeTokens[instance] or 0) + 1
 
 	local token = Library.FadeTokens[instance]
+	local owner = {
+		Root = instance,
+		Token = token
+	}
 
 	if visible then
 		instance.Visible = true
@@ -518,7 +601,7 @@ function Library:FadeDescendants(visible, onDone)
 
 		if tweenProperty then
 			for _, item in tweenProperty do
-				Library:Fade(item, visible, v)
+				Library:Fade(item, visible, v, owner)
 			end
 		end
 	end
@@ -532,10 +615,19 @@ function Library:FadeDescendants(visible, onDone)
 
 				if tweenProperty then
 					for _, item in tweenProperty do
-						local resting = Library:ReleaseResting(v, item)
+						if not Library:FadeBusy(v, item, owner) then
+							local resting = Library:ReleaseResting(v, item)
+							local owners = Library.FadeOwners[v]
 
-						if resting ~= nil then
-							v[item] = resting
+							if owners then
+								owners[item] = nil
+							end
+
+							Library:SettleFade(v, item)
+
+							if resting ~= nil then
+								v[item] = resting
+							end
 						end
 					end
 				end
@@ -566,10 +658,14 @@ function Library:ResetFade()
 
 		if tweenProperty then
 			for _, item in tweenProperty do
-				local resting = Library:ReleaseResting(v, item)
+				if not Library:FadeBusy(v, item) then
+					local resting = Library:ReleaseResting(v, item)
 
-				if resting ~= nil then
-					v[item] = resting
+					Library:SettleFade(v, item)
+
+					if resting ~= nil then
+						v[item] = resting
+					end
 				end
 			end
 		end
@@ -820,6 +916,98 @@ local function loadAsset(key)
 	Library.LoadedAssets[key] = false
 
 	return nil
+end
+local function applyOwnAsset(image, asset)
+	image.Image = asset
+	image.ImageRectOffset = Vector2.new(0, 0)
+	image.ImageRectSize = Vector2.new(0, 0)
+end
+local function ownIcon(icon, image)
+	if type(icon) ~= "string" or not image then
+		return
+	end
+
+	local name = Library.IconAlias[icon] or Library.IconAlias[string.lower(icon)] or string.lower(icon)
+
+	if not Library.OwnIcons[name] then
+		return
+	end
+
+	local cached = Library.LoadedIcons[name]
+
+	if cached then
+		task.spawn(function()
+			applyOwnAsset(image, cached)
+		end)
+
+		return
+	end
+
+	if cached == false then
+		return
+	end
+
+	if Library.IconWaiters[name] then
+		table.insert(Library.IconWaiters[name], image)
+
+		return
+	end
+
+	Library.IconWaiters[name] = { image }
+
+	task.spawn(function()
+		local ok, result = pcall(function()
+			local path = Library.IconFolder .. "/" .. name .. ".png"
+
+			if not (isfile and isfile(path)) then
+				local data = game:HttpGet(Library.IconBase .. name .. ".png")
+
+				if type(data) ~= "string" or string.sub(data, 2, 4) ~= "PNG" then
+					error("invalid image")
+				end
+
+				if makefolder then
+					if isfolder then
+						if not isfolder(Library.Directory) then
+							makefolder(Library.Directory)
+						end
+
+						if not isfolder("uwukai/icons") then
+							makefolder("uwukai/icons")
+						end
+
+						if not isfolder(Library.IconFolder) then
+							makefolder(Library.IconFolder)
+						end
+					else
+						makefolder(Library.IconFolder)
+					end
+				end
+
+				writefile(path, data)
+			end
+
+			local loader = getcustomasset or getsynasset
+
+			if not loader then
+				error("no custom asset")
+			end
+
+			return loader(path)
+		end)
+
+		if ok and type(result) == "string" and result ~= "" then
+			Library.LoadedIcons[name] = result
+
+			for _, img in Library.IconWaiters[name] do
+				applyOwnAsset(img, result)
+			end
+		else
+			Library.LoadedIcons[name] = false
+		end
+
+		Library.IconWaiters[name] = nil
+	end)
 end
 Library.Holder = Library:Create("ScreenGui", {
 	Parent = gethui(),
@@ -6400,6 +6588,9 @@ function Library:Window(options, ...)
 			Color = "DimText",
 			Z = 4
 		})
+		if options.OwnIcon ~= false then
+			ownIcon(options.Icon or "box", tabIcon.Instance)
+		end
 		local tabLabel = newLabel({
 			Parent = tabFrame.Instance,
 			Text = tab.Name,
@@ -6632,6 +6823,8 @@ function Library:Window(options, ...)
 				sub.Active = false
 				sub.ShowToken += 1
 
+				local hideToken = sub.ShowToken
+
 				for _, v in columns do
 					for _, item in v.Sections do
 						for _, entry in item.Rows do
@@ -6641,7 +6834,7 @@ function Library:Window(options, ...)
 				end
 
 				content:FadeDescendants(false, function()
-					if sub.Active then
+					if sub.Active or sub.ShowToken ~= hideToken then
 						return
 					end
 
