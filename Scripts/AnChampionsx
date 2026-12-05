@@ -1,4 +1,28 @@
- local Library = loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/ui/Uwukai.luau"))()
+ local Env = getgenv and getgenv() or {}
+local Run = { Work = nil, WorkAt = 0, Voted = {}, Cards = {}, Claimed = {}, Opened = setmetatable({}, { __mode = "k" }), Bad = {}, Engaged = nil, Results = nil, Vote = nil, Invites = {}, LastWarp = 0, Hold = {}, Connections = {}, Binds = {}, Loops = {}, Alive = true }
+do
+	local old = Env.UwukaiACHX
+	if type(old) == "table" and type(old.Stop) == "function" then
+		pcall(old.Stop)
+	end
+	Env.UwukaiACHX = Run
+	Env.UwukaiACHXBoot = os.clock()
+end
+
+local Library
+for attempt = 1, 20 do
+	local ok, result = pcall(function()
+		return loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/ui/Uwukai.luau"))()
+	end)
+	if ok and type(result) == "table" then
+		Library = result
+		break
+	end
+	task.wait(math.min(attempt * 2, 15))
+end
+if not Library then
+	return
+end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -16,28 +40,18 @@ end
 
 local Flags = Library.Flags
 local SetFlags = Library.SetFlags
-local LOADER = 'loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/Uwukz"))()'
+local LOADER = 'local e = getgenv and getgenv() or {} local t0 = os.clock() for i = 1, 12 do if (e.UwukaiACHXBoot or -1) >= t0 then break end pcall(function() loadstring(game:HttpGet("https://raw.githubusercontent.com/8azl/uwukai/refs/heads/main/Uwukz"))() end) for _ = 1, 30 do if (e.UwukaiACHXBoot or -1) >= t0 then break end task.wait(1) end end'
 local SETTINGS = "uwukai/AnimeChampionsX.json"
 
 local G = {}
 local U = {}
-local Run = { Work = nil, WorkAt = 0, Voted = {}, Cards = {}, Claimed = {}, Opened = {}, Bad = {}, Engaged = nil, Results = nil, Vote = nil, Invites = {}, LastWarp = 0, Hold = {} }
 local Hook = {}
 local Stat = { Started = os.clock(), Gems = nil, Gold = nil, Kills = 0, Pulls = 0, Wins = 0, Losses = 0, Rerolls = 0, Hits = 0 }
 
 do
-	local Env = getgenv and getgenv() or {}
-	local old = Env.UwukaiACHX
-	if type(old) == "table" and type(old.Stop) == "function" then
-		pcall(old.Stop)
+	for _, name in { "Client", "Shared", "Config", "Network" } do
+		ReplicatedStorage:WaitForChild(name, 30)
 	end
-	Env.UwukaiACHX = Run
-
-	local Client = ReplicatedStorage:WaitForChild("Client", 30)
-	local Shared = ReplicatedStorage:WaitForChild("Shared", 30)
-	local Config = ReplicatedStorage:WaitForChild("Config", 30)
-	local Net = ReplicatedStorage:WaitForChild("Network", 30)
-	local Roots = { Client = Client, Shared = Shared, Config = Config, Packages = ReplicatedStorage:FindFirstChild("Packages") }
 
 	local Paths = {
 		Fusion = "Packages/Fusion",
@@ -107,6 +121,7 @@ do
 		TutorialService = "Client/services/ClientTutorialService",
 		NpcPhase = "Shared/NpcPhase",
 		Elements = "Config/ElementConfig",
+		Arrival = "Client/services/ClientPlayerArrivalService",
 		FeatureUnlocks = "Config/FeatureUnlocks"
 	}
 
@@ -119,7 +134,7 @@ do
 			local node
 			for part in string.gmatch(path, "[^/]+") do
 				if node == nil then
-					node = Roots[part]
+					node = ReplicatedStorage:FindFirstChild(part)
 				else
 					node = node:FindFirstChild(part)
 				end
@@ -139,7 +154,8 @@ do
 	})
 
 	function U.remote(name)
-		return Net and Net:FindFirstChild(name)
+		local net = ReplicatedStorage:FindFirstChild("Network")
+		return net and net:FindFirstChild(name)
 	end
 
 	function U.invoke(name, ...)
@@ -166,7 +182,7 @@ do
 		end)
 		if result == nil then
 			waiting = true
-			task.delay(20, finish, false)
+			task.delay(15, finish, false)
 			coroutine.yield()
 		end
 		if not result or not result[1] then
@@ -183,22 +199,32 @@ do
 		return false
 	end
 
-	function U.event(name, fn)
-		local remote = U.remote(name)
+	function U.bind(bind)
+		local remote = U.remote(bind.name)
+		if bind.remote == remote and bind.connection and bind.connection.Connected then
+			return
+		end
+		if bind.connection then
+			pcall(bind.connection.Disconnect, bind.connection)
+		end
+		bind.connection, bind.remote = nil, remote
 		if remote and remote:IsA("RemoteEvent") then
-			local connection = remote.OnClientEvent:Connect(function(...)
-				local ok, err = pcall(fn, ...)
+			bind.connection = remote.OnClientEvent:Connect(function(...)
+				local ok, err = pcall(bind.fn, ...)
 				if not ok then
-					warn("[uwukai] " .. name .. ": " .. tostring(err))
+					warn("[uwukai] " .. bind.name .. ": " .. tostring(err))
 				end
 			end)
-			table.insert(Run.Connections, connection)
-			return connection
 		end
 	end
 
-	Run.Connections = {}
-	Run.Alive = true
+	function U.event(name, fn)
+		local bind = { name = name, fn = fn }
+		table.insert(Run.Binds, bind)
+		U.bind(bind)
+		return bind
+	end
+
 	function Run.Stop()
 		Run.Alive = false
 		for _, connection in Run.Connections do
@@ -207,17 +233,80 @@ do
 			end)
 		end
 		table.clear(Run.Connections)
+		for _, bind in Run.Binds do
+			if bind.connection then
+				pcall(bind.connection.Disconnect, bind.connection)
+				bind.connection = nil
+			end
+		end
 	end
 
-	function U.loop(fn)
-		Library:Thread(function()
-			while Run.Alive do
-				local ok, delay = pcall(fn)
-				if not ok then
-					warn("[uwukai] " .. tostring(delay))
-					delay = 2
+	function U.seen(key, ttl)
+		local at = Run.Claimed[key]
+		return at ~= nil and os.clock() - at < (ttl or 120)
+	end
+
+	function U.mark(key)
+		Run.Claimed[key] = os.clock()
+	end
+
+	function U.unmark(key)
+		Run.Claimed[key] = nil
+	end
+
+	local function step(rec)
+		local thread = coroutine.running()
+		local finished, waiting, ok, delay, timer = false, false, nil, nil, nil
+		local worker
+		worker = task.spawn(function()
+			local a, b = pcall(rec.fn)
+			if not finished then
+				finished, ok, delay = true, a, b
+				if timer then
+					task.cancel(timer)
 				end
-				task.wait(tonumber(delay) or 1)
+				if waiting then
+					task.spawn(thread)
+				end
+			end
+		end)
+		if not finished then
+			waiting = true
+			timer = task.delay(rec.limit, function()
+				if not finished then
+					finished, ok, delay = true, false, "hung"
+					task.cancel(worker)
+					task.spawn(thread)
+				end
+			end)
+			coroutine.yield()
+		end
+		return ok, delay
+	end
+
+	function U.loop(fn, limit)
+		local rec = { fn = fn, limit = limit or 120, beat = os.clock(), errors = 0, hangs = 0, runs = 0 }
+		table.insert(Run.Loops, rec)
+		Library:Thread(function()
+			local streak = 0
+			while Run.Alive do
+				local ok, delay = step(rec)
+				rec.beat = os.clock()
+				rec.runs += 1
+				if not ok then
+					streak += 1
+					if delay == "hung" then
+						rec.hangs += 1
+						Run.Work = nil
+					else
+						rec.errors += 1
+					end
+					warn("[uwukai] " .. tostring(delay))
+					delay = math.min(1 + streak, 10)
+				else
+					streak = 0
+				end
+				task.wait(math.max(tonumber(delay) or 1, 0.05))
 			end
 		end)
 	end
@@ -461,7 +550,7 @@ do
 			local distance = (goal - start).Magnitude
 			local duration = distance / speed
 			local began = os.clock()
-			while Run.Alive do
+			while Run.Alive and os.clock() - began < duration + 4 do
 				root = U.root()
 				if not root then
 					return false
@@ -952,7 +1041,7 @@ do
 		local range = tonumber(Flags.DropRange) or 60
 		local now = os.clock()
 		for _, position, _, info in world:query(C.Position, C.DropModel, C.DropInfo):with(C.Drop) do
-			if type(info) == "table" and info.id ~= nil and info.state == "idle" and not Run.Claimed[info.id] then
+			if type(info) == "table" and info.id ~= nil and info.state == "idle" and not U.seen("d:" .. tostring(info.id), 8) then
 				local claimed = info.group and info.group.claimed
 				if not claimed and (info.pickupAt == nil or info.pickupAt <= now) and typeof(position) == "Vector3" then
 					local distance = (position - here).Magnitude
@@ -961,7 +1050,7 @@ do
 							U.moveTo(position, Vector3.new(0, 3, 0))
 							U.release("drops")
 						end
-						Run.Claimed[info.id] = true
+						U.mark("d:" .. tostring(info.id))
 						U.fire("ClaimDrop", info.id)
 					end
 				end
@@ -982,7 +1071,7 @@ do
 		local uid = LocalPlayer.UserId
 		for _, chest in U.tagged("Chest") do
 			local chestId = chest:GetAttribute("ChestId")
-			if chestId and not Run.Opened[chestId] and claimants.mayClaim(chest:GetAttribute(claimants.ATTRIBUTE), uid) then
+			if chestId and not (Run.Opened[chest] and os.clock() - Run.Opened[chest] < 90) and claimants.mayClaim(chest:GetAttribute(claimants.ATTRIBUTE), uid) then
 				local key = chest:GetAttribute(claimants.KEY_ATTRIBUTE)
 				local allowed = true
 				if type(key) == "string" then
@@ -996,7 +1085,7 @@ do
 							U.moveTo(spot, Vector3.new(0, 3, 5))
 							task.wait(0.3)
 						end
-						Run.Opened[chestId] = true
+						Run.Opened[chest] = os.clock()
 						U.fire("OpenChest", chestId)
 						task.wait(0.5)
 						U.release("chest")
@@ -1503,7 +1592,30 @@ do
 		end
 	end
 
+	function Runs.sync()
+		local results = G.Results
+		if not results or not results.Outcome then
+			return
+		end
+		local outcome = U.peek(results.Outcome)
+		local snap = Run.Results
+		local open = type(snap) == "table" and snap.status ~= nil and snap.status ~= "ongoing"
+		if type(outcome) == "string" and outcome ~= "ongoing" then
+			if not open then
+				Run.PollAt = Run.PollAt or os.clock()
+				Run.Results = { status = outcome, gamemodeId = U.mode(), runId = "poll" .. tostring(Run.PollAt), polled = true }
+			end
+		else
+			Run.PollAt = nil
+			if open and (snap.polled or U.peek(results.MatchOngoing) == true) then
+				Run.Results = nil
+				Run.Vote = nil
+			end
+		end
+	end
+
 	function Runs.afterRun()
+		Runs.sync()
 		local snap = Run.Results
 		if type(snap) ~= "table" or snap.status == "ongoing" or snap.status == nil then
 			return 1
@@ -1623,8 +1735,8 @@ do
 		for _, line in Story.lines() do
 			for _, questId in line.quests or {} do
 				local ok, state = pcall(logic.getQuestState, questId, ctx)
-				if ok and state == "claimable" and not Run.Claimed["q:" .. questId] then
-					Run.Claimed["q:" .. questId] = true
+				if ok and state == "claimable" and not U.seen("q:" .. questId, 120) then
+					U.mark("q:" .. questId)
 					local done = U.invoke("ClaimQuest", questId)
 					if not done then
 						Story.Fails[questId] = (Story.Fails[questId] or 0) + 1
@@ -1640,7 +1752,7 @@ do
 						Story.Fails[questId] = nil
 					else
 						task.delay(10, function()
-							Run.Claimed["q:" .. questId] = nil
+							U.unmark("q:" .. questId)
 						end)
 					end
 					task.wait(0.6)
@@ -1811,8 +1923,8 @@ do
 		local claims = U.data("FreeClaims") or {}
 		local bought = U.data("PurchasedPacks") or {}
 		for key, open in claims do
-			if open == true and not bought[key] and not Run.Claimed["f:" .. tostring(key)] then
-				Run.Claimed["f:" .. tostring(key)] = true
+			if open == true and not bought[key] and not U.seen("f:" .. tostring(key), 300) then
+				U.mark("f:" .. tostring(key))
 				U.invoke("ClaimFreeProduct", key)
 				task.wait(0.5)
 			end
@@ -1834,7 +1946,7 @@ do
 		local done = 0
 		for _, code in list do
 			code = tostring(code):match("^%s*(.-)%s*$")
-			if code ~= "" and not Run.Claimed["c:" .. string.lower(code)] then
+			if code ~= "" and not U.seen("c:" .. string.lower(code), math.huge) then
 				local status
 				for _ = 1, 3 do
 					status = U.invoke("RedeemCode", code)
@@ -1844,7 +1956,7 @@ do
 					task.wait(3)
 				end
 				if status ~= "slow_down" and status ~= "error" and status ~= false then
-					Run.Claimed["c:" .. string.lower(code)] = true
+					U.mark("c:" .. string.lower(code))
 				end
 				if status == "ok" or status == true then
 					done += 1
@@ -4230,19 +4342,92 @@ do
 		end
 	end
 
+	function Misc.ping()
+		pcall(function()
+			VirtualUser:CaptureController()
+			VirtualUser:ClickButton2(Vector2.new())
+		end)
+		Run.AfkAt = os.clock()
+	end
+
 	function Misc.antiAfk()
-		if Run.AfkHooked then
-			return
-		end
-		Run.AfkHooked = true
 		table.insert(Run.Connections, LocalPlayer.Idled:Connect(function()
 			if Flags.AntiAfk then
-				pcall(function()
-					VirtualUser:CaptureController()
-					VirtualUser:ClickButton2(Vector2.new())
-				end)
+				Misc.ping()
 			end
 		end))
+		table.insert(Run.Connections, LocalPlayer.CharacterAdded:Connect(function()
+			Run.Engaged = nil
+			Run.Work = nil
+			table.clear(Run.Bad)
+		end))
+	end
+
+	function Misc.afk()
+		Run.Muted = Run.Muted or {}
+		local on = Flags.AntiAfk == true
+		if on and os.clock() - (Run.AfkAt or -1000) > 240 then
+			Misc.ping()
+		end
+		if getconnections then
+			local ok, list = pcall(getconnections, LocalPlayer.Idled)
+			if ok and type(list) == "table" then
+				for _, connection in list do
+					local fn = connection.Function
+					local okSource, source = pcall(debug.info, fn, "s")
+					local ours = okSource and type(source) == "string" and string.find(source, "ClientAfkService", 1, true)
+					if ours and on and not Run.Muted[connection] then
+						Run.Muted[connection] = true
+						pcall(connection.Disable, connection)
+					end
+				end
+			end
+			if not on then
+				for connection in Run.Muted do
+					pcall(connection.Enable, connection)
+					Run.Muted[connection] = nil
+				end
+			end
+		end
+		if on and LocalPlayer:GetAttribute("AfkSince") ~= nil and os.clock() - (Run.ExitAt or -1000) > 30 then
+			Run.ExitAt = os.clock()
+			U.fire("AfkExit")
+		end
+	end
+
+	function Misc.keep()
+		local now = os.clock()
+		for _, bind in Run.Binds do
+			pcall(U.bind, bind)
+		end
+		local mode = U.mode()
+		if mode ~= Run.Mode then
+			Run.Mode = mode
+			Run.Engaged = nil
+			Run.Work = nil
+			Run.Hold = {}
+			table.clear(Run.Bad)
+			table.clear(Run.Cards)
+		end
+		for key, at in Run.Claimed do
+			if now - at > 1800 and string.sub(key, 1, 2) ~= "c:" then
+				Run.Claimed[key] = nil
+			end
+		end
+		for key, at in Run.Voted do
+			if now - at > 1800 then
+				Run.Voted[key] = nil
+			end
+		end
+		for key, at in Run.Invites do
+			if now - at > 1800 then
+				Run.Invites[key] = nil
+			end
+		end
+		pcall(Misc.afk)
+		pcall(Misc.arrival)
+		Run.KeepAt = now
+		return 3
 	end
 
 	function Misc.queue()
@@ -4265,6 +4450,141 @@ do
 				pcall(queue, LOADER)
 			end
 		end))
+	end
+
+	function Misc.cap()
+		if hookfunction then
+			return "hookfunction"
+		end
+		if hookmetamethod and getnamecallmethod then
+			return "hookmetamethod"
+		end
+		if (debug and debug.getupvalues) or getupvalues then
+			return "upvalue"
+		end
+		return nil
+	end
+
+	function Misc.wrap(fn)
+		return newcclosure and newcclosure(fn) or fn
+	end
+
+	function Misc.upvalues(fn)
+		local get = (debug and debug.getupvalues) or getupvalues
+		if type(fn) ~= "function" or not get then
+			return {}
+		end
+		local ok, list = pcall(get, fn)
+		return ok and type(list) == "table" and list or {}
+	end
+
+	function Misc.find(remote, name)
+		if not (getconnections and remote) then
+			return nil
+		end
+		local ok, list = pcall(getconnections, remote.OnClientEvent)
+		for _, connection in ok and type(list) == "table" and list or {} do
+			for _, value in Misc.upvalues(connection.Function) do
+				if type(value) == "function" then
+					local okName, label = pcall(debug.info, value, "n")
+					if okName and label == name then
+						return value
+					end
+				end
+			end
+		end
+		return nil
+	end
+
+	function Misc.hush(token)
+		Run.Sent = Run.Sent or {}
+		Run.Sent[token] = os.clock()
+		for key, at in Run.Sent do
+			if os.clock() - at > 60 then
+				Run.Sent[key] = nil
+			end
+		end
+		local mode = Run.HushMode
+		if mode == nil then
+			mode = Misc.cap() or false
+			Run.HushMode = mode
+			local begin = U.remote("TeleportTransition_Begin")
+			local ready = U.remote("TeleportTransition_Ready")
+			if mode == "hookfunction" then
+				local handOver = Misc.find(begin, "handOver")
+				if handOver then
+					local old
+					old = hookfunction(handOver, Misc.wrap(function(...)
+						if Flags.FastTeleport ~= false and Run.Hushed and os.clock() - Run.Hushed < 25 then
+							return
+						end
+						return old(...)
+					end))
+				else
+					Run.HushMode = "upvalue"
+				end
+			elseif mode == "hookmetamethod" and ready then
+				local old
+				old = hookmetamethod(game, "__namecall", Misc.wrap(function(self, ...)
+					if self == ready and getnamecallmethod() == "FireServer" and Flags.FastTeleport ~= false and not (checkcaller and checkcaller()) then
+						local first = ...
+						if Run.Sent and Run.Sent[first] then
+							return
+						end
+					end
+					return old(self, ...)
+				end))
+			end
+		end
+		Run.Hushed = os.clock()
+		if Run.HushMode == "upvalue" then
+			local begin = U.remote("TeleportTransition_Begin")
+			if getconnections and begin then
+				local ok, list = pcall(getconnections, begin.OnClientEvent)
+				for _, connection in ok and type(list) == "table" and list or {} do
+					for _, value in Misc.upvalues(connection.Function) do
+						if type(value) == "table" and table.find(value, token) then
+							table.clear(value)
+						end
+					end
+				end
+			end
+		end
+	end
+
+	function Misc.present()
+		if os.clock() - (Run.PresentAt or -1000) > 2 then
+			Run.PresentAt = os.clock()
+			U.fire("PlayerArrival_Presented")
+		end
+	end
+
+	function Misc.fast()
+		U.event("TeleportTransition_Begin", function(token)
+			if Flags.FastTeleport == false or token == nil then
+				return
+			end
+			task.defer(function()
+				pcall(Misc.hush, token)
+				U.fire("TeleportTransition_Ready", token)
+			end)
+		end)
+		U.event("TeleportTransition_Arrive", function()
+			if Flags.FastTeleport ~= false then
+				Misc.present()
+			end
+		end)
+	end
+
+	function Misc.arrival()
+		if Flags.FastTeleport == false then
+			return
+		end
+		local arrival = G.Arrival
+		local phase = arrival and arrival.Phase and U.peek(arrival.Phase)
+		if phase ~= nil and phase ~= "hidden" then
+			Misc.present()
+		end
 	end
 
 	function Misc.events()
@@ -4501,7 +4821,7 @@ do
 	Entry:Dropdown({ Name = "Raid", Flag = "RaidMap", Options = raidNames, Default = "Any" })
 	Entry:Toggle({ Name = "Best Tier", Flag = "RaidBest", Default = true })
 	Entry:Slider({ Name = "Tier", Flag = "RaidTier", Min = 0, Max = 30, Default = 0 })
-	Entry:Slider({ Name = "Start Delay", Flag = "StartDelay", Min = 0, Max = 60, Default = 3, Suffix = "s" })
+	Entry:Slider({ Name = "Start Delay", Flag = "StartDelay", Min = 0, Max = 60, Default = 0, Suffix = "s" })
 	Entry:Slider({ Name = "Min Players", Flag = "MinPlayers", Min = 1, Max = 4, Default = 1 })
 
 	Cards:Toggle({ Name = "Auto Cards", Flag = "AutoCards", Default = false })
@@ -4534,7 +4854,7 @@ do
 	Missions:Toggle({ Name = "Auto Missions", Flag = "AutoMission", Default = false })
 	Missions:Dropdown({ Name = "After Run", Flag = "RunAfter", Options = { "Off", "Next", "Retry", "Leave" }, Default = "Off" })
 	Missions:Dropdown({ Name = "No Next Stage", Flag = "NextFallback", Options = { "Leave", "Retry" }, Default = "Leave" })
-	Missions:Slider({ Name = "Vote Delay", Flag = "VoteDelay", Min = 0, Max = 15, Default = 1, Suffix = "s" })
+	Missions:Slider({ Name = "Vote Delay", Flag = "VoteDelay", Min = 0, Max = 15, Default = 0, Suffix = "s" })
 
 	local Pull = SummonTab:Section({ Name = "Banner", Side = "Left" })
 	local PullStop = SummonTab:Section({ Name = "Limits", Side = "Right" })
@@ -4712,6 +5032,7 @@ do
 	local Perf = SystemTab:Section({ Name = "Performance", Side = "Right" })
 	Client:Toggle({ Name = "Anti AFK", Flag = "AntiAfk", Default = true })
 	Client:Toggle({ Name = "Auto Execute", Flag = "AutoExecute", Default = true })
+	Client:Toggle({ Name = "Fast Teleport", Flag = "FastTeleport", Default = true })
 	Client:Toggle({ Name = "Close Popups", Flag = "ClosePopups", Default = false })
 	Client:Button({
 		Name = "Stop Everything",
@@ -4982,25 +5303,39 @@ do
 		return 5
 	end)
 
+	U.loop(Misc.keep, 30)
+
+	U.loop(function()
+		Misc.arrival()
+		return 0.25
+	end, 30)
+
 	Misc.antiAfk()
 	Misc.queue()
 	Misc.events()
+	Misc.fast()
 end
 
 do
-	local function readSettings()
-		if not (isfile and readfile) then
-			return nil
-		end
+	local BACKUP = SETTINGS .. ".bak"
+
+	local function decode(path)
 		local ok, result = pcall(function()
-			if isfile(SETTINGS) then
-				return HttpService:JSONDecode(readfile(SETTINGS))
+			if isfile(path) then
+				return HttpService:JSONDecode(readfile(path))
 			end
 		end)
 		return ok and type(result) == "table" and result or nil
 	end
 
-	local function writeSettings(value)
+	local function readSettings()
+		if not (isfile and readfile) then
+			return nil
+		end
+		return decode(SETTINGS) or decode(BACKUP)
+	end
+
+	local function writeSettings(encoded)
 		if not (writefile and makefolder) then
 			return
 		end
@@ -5008,8 +5343,21 @@ do
 			if isfolder and not isfolder("uwukai") then
 				makefolder("uwukai")
 			end
-			writefile(SETTINGS, HttpService:JSONEncode(value))
+			writefile(BACKUP, encoded)
+			writefile(SETTINGS, encoded)
 		end)
+	end
+
+	local function snapshotFlags()
+		local snapshot = {}
+		for key, value in Flags do
+			local kind = type(value)
+			if kind == "boolean" or kind == "number" or kind == "string" or (kind == "table" and #value == 0 and next(value) == nil) or (kind == "table" and #value > 0) then
+				snapshot[key] = value
+			end
+		end
+		local ok, encoded = pcall(HttpService.JSONEncode, HttpService, snapshot)
+		return ok and encoded or nil
 	end
 
 	local saved = readSettings()
@@ -5026,24 +5374,20 @@ do
 		end
 	end
 
+	local last = snapshotFlags()
+	Run.Ready = true
+	Run.ReadyAt = os.clock()
+
 	Library:Thread(function()
-		local last
 		while Run.Alive do
 			task.wait(3)
 			if not Run.Alive then
 				break
 			end
-			local snapshot = {}
-			for key, value in Flags do
-				local kind = type(value)
-				if kind == "boolean" or kind == "number" or kind == "string" or (kind == "table" and #value == 0 and next(value) == nil) or (kind == "table" and #value > 0) then
-					snapshot[key] = value
-				end
-			end
-			local ok, encoded = pcall(HttpService.JSONEncode, HttpService, snapshot)
-			if ok and encoded ~= last then
+			local encoded = snapshotFlags()
+			if encoded and encoded ~= last then
 				last = encoded
-				writeSettings(snapshot)
+				writeSettings(encoded)
 			end
 		end
 	end)
