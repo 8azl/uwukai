@@ -116,43 +116,89 @@ local function resolveImage(value)
 
 	return "rbxassetid://0"
 end
-local function toVector2(value)
-	if typeof(value) == "Vector2" then
-		return value
-	end
-
-	if type(value) == "table" then
-		return Vector2.new(value[1] or value.X or 0, value[2] or value.Y or 0)
-	end
-
-	return Vector2.new(0, 0)
-end
 local function applyIcon(image, icon)
 	if not icon then
 		return
 	end
 
-	local imageId, rectOffset, rectSize = resolveImage(icon)
-
-	image.Image = imageId
-	image.ImageRectOffset = toVector2(rectOffset)
-	image.ImageRectSize = toVector2(rectSize)
+	image.Image = resolveImage(icon)
+	image.ImageRectOffset = Vector2.new(0, 0)
+	image.ImageRectSize = Vector2.new(0, 0)
 end
-local function getTextBounds(text, size, width, font)
-	local ok, result = pcall(function()
-		return TextService:GetTextBoundsAsync({
-			Text = text,
-			Font = font,
-			Size = size,
-			Width = width
-		})
-	end)
 
-	if ok and result then
-		return result
+local boundsCache = {}
+local boundsCount = 0
+
+local function getTextBounds(text, size, width, font)
+	local key = tostring(font) .. "|" .. size .. "|" .. width .. "|" .. text
+	local cached = boundsCache[key]
+
+	if cached then
+		return cached
 	end
 
-	return Vector2.new(width, size * 1.2)
+	local ok, result = pcall(function()
+		local params = Instance.new("GetTextBoundsParams")
+
+		params.Text = text
+		params.Font = font
+		params.Size = size
+		params.Width = width
+
+		return TextService:GetTextBoundsAsync(params)
+	end)
+
+	if not (ok and typeof(result) == "Vector2") then
+		ok, result = pcall(function()
+			return TextService:GetTextSize(text, size, Enum.Font.GothamBold, Vector2.new(width, math.huge))
+		end)
+	end
+
+	if not (ok and typeof(result) == "Vector2") then
+		local perLine = math.max(1, math.floor(width / (size * 0.55)))
+		local lines = 0
+		local widest = 0
+
+		for line in (text .. "\n"):gmatch("(.-)\n") do
+			local used = 0
+			local count = 1
+
+			for word in line:gmatch("%S+") do
+				local length = #word
+
+				if used > 0 and used + 1 + length > perLine then
+					count += 1
+					used = 0
+				end
+
+				if used > 0 then
+					used += 1
+				end
+
+				used += length
+
+				while used > perLine do
+					count += 1
+					used -= perLine
+				end
+			end
+
+			lines += count
+			widest = math.max(widest, math.min(width, #line * size * 0.55))
+		end
+
+		result = Vector2.new(widest, math.max(1, lines) * size * 1.2)
+	end
+
+	if boundsCount >= 256 then
+		table.clear(boundsCache)
+		boundsCount = 0
+	end
+
+	boundsCount += 1
+	boundsCache[key] = result
+
+	return result
 end
 
 Library.__index = Library
@@ -270,7 +316,6 @@ Library.Flags = {}
 Library.SetFlags = {}
 Library.Connections = {}
 Library.Threads = {}
-Library.ThemingStuff = {}
 Library.ThemeMap = {}
 Library.AccentGradients = {}
 Library.OpenFrames = {}
@@ -287,6 +332,8 @@ Library.NotifsHidden = false
 Library.WatermarkHidden = false
 Library.KeybindsHidden = false
 Library.KeybindPinned = true
+Library.MobileButtonHidden = false
+Library.MobileButtons = {}
 Library.SelectedConfig = nil
 Library.ThemeDirty = false
 Library.Directory = "uwukai"
@@ -363,51 +410,65 @@ function Library:Create(className, properties)
 	return setmetatable(object, Library)
 end
 function Library:Connect(signal, callback)
-	local connection
+	local instance = self.Instance
 
-	if type(signal) ~= "string" or not self.Instance then
-		connection = signal:Connect(callback)
-	elseif IsMobile and (signal == "MouseButton1Down" or signal == "MouseButton1Click") then
-		if self.Instance:IsA("GuiButton") then
-			local lastFire = 0
+	if type(signal) ~= "string" or not instance then
+		local connection = signal:Connect(callback)
+		local connections = Library.Connections
 
-			local function fire(input)
-				local now = os.clock()
-
-				if now - lastFire < 0.25 then
-					return
+		if #connections >= 128 and #connections % 64 == 0 then
+			for i = #connections, 1, -1 do
+				if not connections[i].Connected then
+					table.remove(connections, i)
 				end
-
-				lastFire = now
-				callback(input)
 			end
-
-			table.insert(Library.TouchButtons, {
-				Instance = self.Instance,
-				Fire = fire
-			})
-			connection = self.Instance.Activated:Connect(function(inputObject)
-				fire(inputObject)
-			end)
-		else
-			connection = self.Instance[signal]:Connect(callback)
 		end
-	else
-		connection = self.Instance[signal]:Connect(callback)
-		table.insert(Library.Connections, connection)
+
+		table.insert(connections, connection)
 
 		return connection
 	end
 
-	table.insert(Library.Connections, connection)
+	if IsMobile and (signal == "MouseButton1Down" or signal == "MouseButton1Click") and instance:IsA("GuiButton") then
+		local lastFire = 0
 
-	return connection
+		local function fire(input)
+			local now = os.clock()
+
+			if now - lastFire >= 0.25 then
+				lastFire = now
+				callback(input)
+			end
+		end
+
+		if not Library.TouchButtons[instance] then
+			Library.TouchButtons[instance] = fire
+		end
+
+		return instance.Activated:Connect(fire)
+	end
+
+	return instance[signal]:Connect(callback)
 end
 function Library:Thread(fn)
-	local thread = coroutine.create(fn)
+	local threads = Library.Threads
 
-	coroutine.resume(thread)
-	table.insert(Library.Threads, thread)
+	if #threads >= 64 then
+		for index = #threads, 1, -1 do
+			if coroutine.status(threads[index]) == "dead" then
+				table.remove(threads, index)
+			end
+		end
+	end
+
+	local thread = coroutine.create(fn)
+	local ok, err = coroutine.resume(thread)
+
+	if not ok then
+		warn(err)
+	end
+
+	table.insert(threads, thread)
 
 	return thread
 end
@@ -437,41 +498,19 @@ function Library:Tween(properties, info, target)
 
 	return tween
 end
+local FadeProperties = {
+	Frame = { "BackgroundTransparency" },
+	ScrollingFrame = { "BackgroundTransparency" },
+	TextLabel = { "TextTransparency", "BackgroundTransparency" },
+	TextButton = { "TextTransparency", "BackgroundTransparency" },
+	TextBox = { "TextTransparency", "BackgroundTransparency" },
+	ImageLabel = { "BackgroundTransparency", "ImageTransparency" },
+	ImageButton = { "BackgroundTransparency", "ImageTransparency" },
+	UIStroke = { "Transparency" }
+}
+
 function Library:GetTweenProperty(target)
-	local instance = target or self.Instance
-
-	if instance:IsA("Frame") then
-		return { "BackgroundTransparency" }
-	end
-
-	if instance:IsA("TextLabel") or instance:IsA("TextButton") then
-		return {
-			"TextTransparency",
-			"BackgroundTransparency"
-		}
-	end
-
-	if instance:IsA("ImageLabel") or instance:IsA("ImageButton") then
-		return {
-			"BackgroundTransparency",
-			"ImageTransparency"
-		}
-	end
-
-	if instance:IsA("ScrollingFrame") then
-		return { "BackgroundTransparency" }
-	end
-
-	if instance:IsA("TextBox") then
-		return {
-			"TextTransparency",
-			"BackgroundTransparency"
-		}
-	end
-
-	if instance:IsA("UIStroke") then
-		return { "Transparency" }
-	end
+	return FadeProperties[(target or self.Instance).ClassName]
 end
 Library.RestingValues = setmetatable({}, {
 	__mode = "k"
@@ -671,58 +710,74 @@ function Library:ResetFade()
 		end
 	end
 end
-function Library:AddToTheme(properties)
-	local instance = self.Instance
-	local entry = {
-		Item = instance,
-		Properties = properties
-	}
+local themeAdds = 0
 
-	for k, v in properties do
-		if type(v) == "string" then
-			instance[k] = Library.Theme[v]
-		else
-			instance[k] = v()
+local function accentSequence()
+	return ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Library.Theme.Accent),
+		ColorSequenceKeypoint.new(1, Library.Theme.AccentDark)
+	})
+end
+
+local function sweepTheme()
+	for instance in Library.ThemeMap do
+		if not instance.Parent then
+			Library.ThemeMap[instance] = nil
 		end
 	end
 
-	table.insert(Library.ThemingStuff, entry)
-	Library.ThemeMap[instance] = entry
+	for gradient in Library.AccentGradients do
+		if not gradient.Parent then
+			Library.AccentGradients[gradient] = nil
+		end
+	end
+end
+
+local function paint(instance, properties)
+	for k, v in properties do
+		if type(v) == "string" then
+			instance[k] = Library.Theme[v]
+		elseif type(v) == "function" then
+			instance[k] = v()
+		end
+	end
+end
+
+function Library:AddToTheme(properties)
+	local instance = self.Instance
+
+	paint(instance, properties)
+	Library.ThemeMap[instance] = properties
+	themeAdds += 1
+
+	if themeAdds % 512 == 0 then
+		sweepTheme()
+	end
 
 	return self
 end
 function Library:ChangeItemTheme(properties)
 	local instance = self.Instance
 
-	if not Library.ThemeMap[instance] then
-		return
+	if Library.ThemeMap[instance] then
+		Library.ThemeMap[instance] = properties
 	end
-
-	Library.ThemeMap[instance].Properties = properties
 end
 function Library:RegisterGradient(gradient)
-	gradient.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Library.Theme.Accent),
-		ColorSequenceKeypoint.new(1, Library.Theme.AccentDark)
-	})
-	table.insert(Library.AccentGradients, gradient)
+	gradient.Color = accentSequence()
+	Library.AccentGradients[gradient] = true
 end
 function Library.ApplyThemeInstant()
-	for _, v in Library.ThemingStuff do
-		for k, item in v.Properties do
-			if type(item) == "string" then
-				v.Item[k] = Library.Theme[item]
-			elseif type(item) == "function" then
-				v.Item[k] = item()
-			end
-		end
+	sweepTheme()
+
+	for instance, properties in Library.ThemeMap do
+		paint(instance, properties)
 	end
 
-	for _, v in Library.AccentGradients do
-		v.Color = ColorSequence.new({
-			ColorSequenceKeypoint.new(0, Library.Theme.Accent),
-			ColorSequenceKeypoint.new(1, Library.Theme.AccentDark)
-		})
+	local sequence = accentSequence()
+
+	for gradient in Library.AccentGradients do
+		gradient.Color = sequence
 	end
 end
 function Library:SetAccent(color)
@@ -731,6 +786,8 @@ function Library:SetAccent(color)
 	refreshDerivedColors()
 	Library.ThemeDirty = true
 end
+local PresetMarkers = {}
+
 function Library:SetPreset(name)
 	local preset = Library.Presets[name]
 
@@ -744,6 +801,10 @@ function Library:SetPreset(name)
 
 	refreshDerivedColors()
 	Library.ThemeDirty = true
+
+	for _, mark in PresetMarkers do
+		mark(name)
+	end
 end
 function Library:SetThemeColor(key, color)
 	Library.Theme[key] = color
@@ -751,26 +812,47 @@ function Library:SetThemeColor(key, color)
 	Library.ThemeDirty = true
 end
 function Library:OnHover(onEnter, onLeave)
-	Library:Connect(self.Instance.MouseEnter, onEnter)
-	Library:Connect(self.Instance.MouseLeave, onLeave)
+	self:Connect("MouseEnter", onEnter)
+	self:Connect("MouseLeave", onLeave)
 end
 function Library.GetScreenScale()
 	return Library.UIScale and Library.UIScale.Instance and Library.UIScale.Instance.Scale or 1
 end
 
-local function isMouseOver(gui)
-	local mouse = UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)
+local MouseButton1 = Enum.UserInputType.MouseButton1
+local MouseMovement = Enum.UserInputType.MouseMovement
+local Touch = Enum.UserInputType.Touch
 
-	return mouse.X >= gui.AbsolutePosition.X and mouse.X <= gui.AbsolutePosition.X + gui.AbsoluteSize.X and mouse.Y >= gui.AbsolutePosition.Y and mouse.Y <= gui.AbsolutePosition.Y + gui.AbsoluteSize.Y
+local function isPress(input)
+	return input.UserInputType == MouseButton1 or input.UserInputType == Touch
 end
 
-function Library:IsMouseOverFrame()
-	return isMouseOver(self.Instance)
+local function pointerPosition(input)
+	if input and input.UserInputType == Touch then
+		return Vector2.new(input.Position.X, input.Position.Y)
+	end
+
+	return UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)
 end
 
-local function isMouseOverPopup()
+local function isOver(gui, point)
+	local position = gui.AbsolutePosition
+	local size = gui.AbsoluteSize
+
+	return point.X >= position.X and point.X <= position.X + size.X and point.Y >= position.Y and point.Y <= position.Y + size.Y
+end
+
+local function isMouseOver(gui, input)
+	return isOver(gui, pointerPosition(input))
+end
+
+function Library:IsMouseOverFrame(input)
+	return isMouseOver(self.Instance, input)
+end
+
+local function isMouseOverPopup(input)
 	for _, v in Library.OpenFrames do
-		if v.IsOpen and v.Frame and v.Frame.Instance and isMouseOver(v.Frame.Instance) then
+		if v.IsOpen and v.Frame and v.Frame.Instance and isMouseOver(v.Frame.Instance, input) then
 			return true
 		end
 	end
@@ -778,85 +860,83 @@ local function isMouseOverPopup()
 	return false
 end
 
+local Drags = {}
+
+local function beginDrag(owner, input, onMove, onEnd)
+	Drags[owner] = {
+		Input = input,
+		Move = onMove,
+		End = onEnd
+	}
+end
+
+local function pumpDrags(input, ended)
+	for owner, drag in Drags do
+		local tracked = drag.Input
+
+		if tracked ~= input and (input.UserInputType == Touch or tracked and tracked.UserInputType == Touch) then
+			continue
+		end
+
+		if ended then
+			if input.UserInputType == Touch or input.UserInputType == MouseButton1 then
+				Drags[owner] = nil
+
+				if drag.End then
+					drag.End(input)
+				end
+			end
+		elseif drag.Move then
+			drag.Move(input)
+		end
+	end
+end
+
 function Library:MakeDraggable(frame, handle)
 	local dragHandle = handle or frame
-
-	dragHandle.Active = true
-
-	local dragging = false
 	local dragStart
 	local startPosition
-	local connection
+	local travelled = 0
+
+	dragHandle.Active = true
 
 	local function updateDrag(input)
 		local screenScale = Library:GetScreenScale()
 		local delta = (input.Position - dragStart) / screenScale
-		local targetY = startPosition.Y + delta.Y
 		local parentSize = frame.Parent.AbsoluteSize / screenScale
 		local frameSize = frame.AbsoluteSize / screenScale
 		local anchorPoint = frame.AnchorPoint
 		local x = math.clamp(startPosition.X + delta.X, frameSize.X * anchorPoint.X, parentSize.X - frameSize.X * (1 - anchorPoint.X))
-		local y = math.clamp(targetY, frameSize.Y * anchorPoint.Y, parentSize.Y - frameSize.Y * (1 - anchorPoint.Y))
+		local y = math.clamp(startPosition.Y + delta.Y, frameSize.Y * anchorPoint.Y, parentSize.Y - frameSize.Y * (1 - anchorPoint.Y))
 
+		travelled = math.max(travelled, math.abs(input.Position.X - dragStart.X), math.abs(input.Position.Y - dragStart.Y))
 		Library:Tween({
 			Position = UDim2.fromOffset(x, y)
 		}, TweenInfo.new(0.35, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), frame)
 	end
 
-	Library:Connect(dragHandle.InputBegan, function(input)
-		local parentSize
-
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			if isMouseOverPopup() then
-				return
-			end
-
-			dragging = true
-			dragStart = input.Position
-			parentSize = frame.Parent.AbsoluteSize / Library:GetScreenScale()
-			startPosition = Vector2.new(frame.Position.X.Scale * parentSize.X + frame.Position.X.Offset, frame.Position.Y.Scale * parentSize.Y + frame.Position.Y.Offset)
-
-			if connection then
-				return
-			end
-
-			connection = input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					connection:Disconnect()
-					connection = nil
-				end
-			end)
-		elseif input.UserInputType == Enum.UserInputType.Touch then
-			if isMouseOverPopup() then
-				return
-			end
-
-			dragging = true
-			dragStart = input.Position
-			parentSize = frame.Parent.AbsoluteSize / Library:GetScreenScale()
-			startPosition = Vector2.new(frame.Position.X.Scale * parentSize.X + frame.Position.X.Offset, frame.Position.Y.Scale * parentSize.Y + frame.Position.Y.Offset)
-
-			if connection then
-				return
-			end
-
-			connection = input.Changed:Connect(function()
-				if input.UserInputState == Enum.UserInputState.End then
-					dragging = false
-					connection:Disconnect()
-					connection = nil
-				end
-			end)
+	dragHandle.InputBegan:Connect(function(input)
+		if not isPress(input) or isMouseOverPopup(input) then
+			return
 		end
+
+		local parentSize = frame.Parent.AbsoluteSize / Library:GetScreenScale()
+
+		travelled = 0
+		dragStart = input.Position
+		startPosition = Vector2.new(frame.Position.X.Scale * parentSize.X + frame.Position.X.Offset, frame.Position.Y.Scale * parentSize.Y + frame.Position.Y.Offset)
+		beginDrag(frame, input, updateDrag)
 	end)
-	Library:Connect(UserInputService.InputChanged, function(input)
-		if (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) and dragging then
-			updateDrag(input)
-		end
-	end)
+
+	return function()
+		return travelled > 12
+	end
 end
 function Library.Unload()
+	Library.Unloaded = true
+	Library.ThemeDirty = false
+	table.clear(Drags)
+
 	for _, v in Library.Connections do
 		v:Disconnect()
 	end
@@ -936,9 +1016,7 @@ local function ownIcon(icon, image)
 	local cached = Library.LoadedIcons[name]
 
 	if cached then
-		task.spawn(function()
-			applyOwnAsset(image, cached)
-		end)
+		applyOwnAsset(image, cached)
 
 		return
 	end
@@ -1086,87 +1164,123 @@ function Library:SetDim(enabled)
 end
 
 local touchStart
+local KeybindHooks = {}
 
-Library:Connect(UserInputService.InputBegan, function(input)
-	if input.UserInputType == Enum.UserInputType.Touch then
-		touchStart = input.Position
-	end
-end)
-Library:Connect(UserInputService.InputEnded, function(input)
-	if not IsMobile then
-		return
+local function isShownInHolder(gui)
+	local holder = Library.Holder.Instance
+
+	if not gui:IsDescendantOf(holder) then
+		return false
 	end
 
-	if input.UserInputType ~= Enum.UserInputType.Touch then
-		return
-	end
+	local ancestor = gui
 
-	if not touchStart then
-		return
-	end
-
-	local delta = input.Position - touchStart
-
-	if math.abs(delta.X) > 12 or math.abs(delta.Y) > 12 then
-		return
-	end
-
-	local touchPosition = input.Position
-
-	local function containsTouch(gui)
-		local absolutePosition = gui.AbsolutePosition
-		local absoluteSize = gui.AbsoluteSize
-
-		return touchPosition.X >= absolutePosition.X and touchPosition.X <= absolutePosition.X + absoluteSize.X and touchPosition.Y >= absolutePosition.Y and touchPosition.Y <= absolutePosition.Y + absoluteSize.Y
-	end
-	local function isShownInHolder(gui)
-		if not gui:IsDescendantOf(Library.Holder.Instance) then
+	while ancestor and ancestor ~= holder do
+		if ancestor:IsA("GuiObject") and not ancestor.Visible then
 			return false
 		end
 
-		local ancestor = gui
-
-		while ancestor and ancestor ~= Library.Holder.Instance do
-			if ancestor:IsA("GuiObject") and not ancestor.Visible then
-				return false
-			end
-
-			ancestor = ancestor.Parent
-		end
-
-		return true
+		ancestor = ancestor.Parent
 	end
 
+	return true
+end
+
+local function dispatchTap(input)
+	local point = Vector2.new(input.Position.X, input.Position.Y)
+	local holder = Library.Holder.Instance
 	local shieldZIndex = 0
 
-	for k, v in Library.TouchShields do
-		if k:IsDescendantOf(Library.Holder.Instance) and containsTouch(k) then
-			shieldZIndex = math.max(shieldZIndex, v)
+	for shield, zIndex in Library.TouchShields do
+		if shield:IsDescendantOf(holder) and isOver(shield, point) then
+			shieldZIndex = math.max(shieldZIndex, zIndex)
 		end
 	end
 
 	local target
+	local targetFire
 
-	for _, v in Library.TouchButtons do
-		local instance = v.Instance
+	for instance, fire in Library.TouchButtons do
+		if not instance.Parent then
+			Library.TouchButtons[instance] = nil
+		elseif instance.ZIndex >= shieldZIndex and isOver(instance, point) and isShownInHolder(instance) then
+			local better = not target or instance.ZIndex > target.ZIndex
 
-		if instance and isShownInHolder(instance) and containsTouch(instance) and shieldZIndex <= instance.ZIndex then
-			if target and not (target.Instance.ZIndex < instance.ZIndex) then
-				if instance.ZIndex ~= target.Instance.ZIndex then
-					continue
-				end
-
-				if not (instance.AbsoluteSize.X * instance.AbsoluteSize.Y < target.Instance.AbsoluteSize.X * target.Instance.AbsoluteSize.Y) then
-					continue
-				end
+			if not better and instance.ZIndex == target.ZIndex then
+				better = instance.AbsoluteSize.X * instance.AbsoluteSize.Y < target.AbsoluteSize.X * target.AbsoluteSize.Y
 			end
 
-			target = v
+			if better then
+				target = instance
+				targetFire = fire
+			end
 		end
 	end
 
-	if target then
-		target.Fire(input)
+	if targetFire then
+		targetFire(input)
+	end
+end
+
+local function hasOpenChild(popup)
+	for v in Library.OpenFrames do
+		if v.Host == popup and v.IsOpen then
+			return true
+		end
+	end
+
+	return false
+end
+
+local function closeOutsidePopups(input)
+	local closing = {}
+
+	for popup in Library.OpenFrames do
+		if popup.IsOpen and not isMouseOver(popup.Frame.Instance, input) then
+			local anchor = popup.GetAnchor and popup.GetAnchor()
+
+			if not (anchor and isMouseOver(anchor, input)) and not hasOpenChild(popup) then
+				table.insert(closing, popup)
+			end
+		end
+	end
+
+	for _, popup in closing do
+		popup:SetOpen(false)
+	end
+end
+
+Library:Connect(UserInputService.InputBegan, function(input, processed)
+	if input.UserInputType == Touch then
+		touchStart = input.Position
+	end
+
+	if isPress(input) then
+		closeOutsidePopups(input)
+	end
+
+	for _, hook in KeybindHooks do
+		hook.Began(input, processed)
+	end
+end)
+Library:Connect(UserInputService.InputChanged, function(input)
+	if input.UserInputType == MouseMovement or input.UserInputType == Touch then
+		pumpDrags(input, false)
+	end
+end)
+Library:Connect(UserInputService.InputEnded, function(input)
+	pumpDrags(input, true)
+
+	for _, hook in KeybindHooks do
+		hook.Ended(input)
+	end
+
+	if IsMobile and input.UserInputType == Touch and touchStart then
+		local delta = input.Position - touchStart
+
+		if math.abs(delta.X) <= 12 and math.abs(delta.Y) <= 12 then
+			dispatchTap(input)
+		end
 	end
 end)
 
@@ -1195,10 +1309,16 @@ function Library.CloseAllPopups()
 		end
 	end
 end
+local ScaleMarkers = {}
+
 function Library:SetUIScale(scale)
 	Library.UserScale = scale
 	Library:CloseAllPopups()
 	updateScale()
+
+	for _, mark in ScaleMarkers do
+		mark(scale)
+	end
 end
 updateScale()
 Library:Connect(workspace.CurrentCamera:GetPropertyChangedSignal("ViewportSize"), function()
@@ -1563,14 +1683,14 @@ local function attachLock(target, parent, zIndex, hooks)
 	end
 	target.Unlock = function(self)
 		if target.Host and target.Host.Locked then
-			if target.LockState ~= "own" then
-				if setText then
-					setText(target.Host.LockText or target.LockText or "Coming Soon")
-				end
+			target.LockText = target.Host.LockText or target.LockText or "Coming Soon"
 
-				apply(true, "host", false)
-				walk(target.LockText, false, false)
+			if setText then
+				setText(target.LockText)
 			end
+
+			apply(true, "host", target.HostCover == true)
+			walk(target.LockText, false, false)
 
 			return
 		end
@@ -1582,6 +1702,8 @@ local function attachLock(target, parent, zIndex, hooks)
 		if type(text) == "string" and text ~= "" then
 			target.LockText = text
 		end
+
+		target.HostCover = cover == true
 
 		if target.LockState == "own" then
 			target.Locked = true
@@ -1855,110 +1977,113 @@ local function newSwitch(parent, position, zIndex)
 
 	return switch
 end
-local function hasOpenChild(popup)
-	for _, v in Library.OpenFrames do
-		if v.Host == popup and v.IsOpen then
-			return true
-		end
-	end
-
-	return false
-end
 local function newPopup(frame, zIndex, getPosition, getAnchor)
 	local popup
 
+	local function settle()
+		popup.Debounce = false
+
+		if popup.Wanted ~= popup.IsOpen then
+			popup:SetOpen(popup.Wanted)
+		end
+	end
+
+	local function show()
+		if popup.OnOpen then
+			popup.OnOpen()
+		end
+
+		frame.Instance.Parent = Library.Holder.Instance
+		frame.Instance.Position = getPosition(-6)
+		frame.Instance.Visible = true
+		Library.TouchShields[frame.Instance] = zIndex
+		popup.DidDim = not popup.NoDim
+
+		if popup.DidDim then
+			Library:SetDim(true)
+		end
+
+		frame:Tween({
+			Position = getPosition(8)
+		})
+
+		for v in Library.OpenFrames do
+			if v ~= popup and v ~= popup.Host and v.Host ~= popup then
+				v:SetOpen(false)
+			end
+		end
+
+		Library.OpenFrames[popup] = popup
+
+		if popup.Host and popup.Host.OnChildState then
+			popup.Host.OnChildState()
+		end
+
+		frame:FadeDescendants(true, settle)
+	end
+
+	local function hide()
+		for v in Library.OpenFrames do
+			if v.Host == popup then
+				v:SetOpen(false)
+			end
+		end
+
+		Library.OpenFrames[popup] = nil
+
+		if popup.Host and popup.Host.OnChildState then
+			popup.Host.OnChildState()
+		end
+
+		if popup.DidDim then
+			popup.DidDim = false
+			Library:SetDim(false)
+		end
+
+		local restPosition = frame.Instance.Position
+
+		frame:Tween({
+			Position = UDim2.fromOffset(restPosition.X.Offset, restPosition.Y.Offset - 8)
+		})
+		frame:FadeDescendants(false, function()
+			if not popup.IsOpen then
+				Library.TouchShields[frame.Instance] = nil
+				frame.Instance.Parent = Library.UnusedHolder.Instance
+			end
+
+			settle()
+		end)
+	end
+
 	popup = {
 		IsOpen = false,
+		Wanted = false,
 		Debounce = false,
 		Host = nil,
 		Frame = frame,
+		GetAnchor = getAnchor,
 		SetOpen = function(self, open)
-			if not popup.Debounce then
-				if popup.IsOpen ~= open then
-					popup.IsOpen = open
-					popup.Debounce = true
+			open = open and true or false
+			popup.Wanted = open
 
-					if popup.OnState then
-						popup.OnState(open)
-					end
+			if popup.Debounce or popup.IsOpen == open then
+				return
+			end
 
-					if open then
-						if popup.OnOpen then
-							popup.OnOpen()
-						end
+			popup.IsOpen = open
+			popup.Debounce = true
 
-						frame.Instance.Parent = Library.Holder.Instance
-						frame.Instance.Position = getPosition(-6)
-						frame.Instance.Visible = true
-						Library.TouchShields[frame.Instance] = zIndex
-						popup.DidDim = not popup.NoDim
+			if popup.OnState then
+				popup.OnState(open)
+			end
 
-						if popup.DidDim then
-							Library:SetDim(true)
-						end
-
-						frame:Tween({
-							Position = getPosition(8)
-						})
-
-						for _, v in Library.OpenFrames do
-							if v ~= popup and v ~= popup.Host and v.Host ~= popup then
-								v:SetOpen(false)
-							end
-						end
-
-						Library.OpenFrames[popup] = popup
-
-						if popup.Host and popup.Host.OnChildState then
-							popup.Host.OnChildState()
-						end
-
-						frame:FadeDescendants(true, function()
-							popup.Debounce = false
-						end)
-					else
-						for _, v in Library.OpenFrames do
-							if v.Host == popup then
-								v:SetOpen(false)
-							end
-						end
-
-						Library.OpenFrames[popup] = nil
-
-						if popup.Host and popup.Host.OnChildState then
-							popup.Host.OnChildState()
-						end
-
-						if popup.DidDim then
-							Library:SetDim(false)
-						end
-
-						local restPosition = frame.Instance.Position
-
-						frame:Tween({
-							Position = UDim2.fromOffset(restPosition.X.Offset, restPosition.Y.Offset - 8)
-						})
-						frame:FadeDescendants(false, function()
-							popup.Debounce = false
-							Library.TouchShields[frame.Instance] = nil
-							frame.Instance.Parent = Library.UnusedHolder.Instance
-						end)
-					end
-
-					return
-				end
+			if open then
+				show()
+			else
+				hide()
 			end
 		end
 	}
-	Library:Connect(UserInputService.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			local anchor = getAnchor and getAnchor()
-
-			if popup.IsOpen and not frame:IsMouseOverFrame() and not (not not anchor and isMouseOver(anchor) or hasOpenChild(popup)) then
-				popup:SetOpen(false)
-			end
-		end
-	end)
 
 	return popup
 end
@@ -2508,8 +2633,8 @@ local function newColorPopup(getAnchor, title, zIndex)
 
 	local dragTarget
 
-	local function updateDrag()
-		local mouse = UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)
+	local function updateDrag(input)
+		local mouse = pointerPosition(input)
 
 		if dragTarget == "SV" then
 			local instance = items.SVBox.Instance
@@ -2532,11 +2657,16 @@ local function newColorPopup(getAnchor, title, zIndex)
 
 		refresh()
 	end
+	local function endDrag()
+		dragTarget = nil
+	end
+
 	local function bindDrag(gui, target)
-		Library:Connect(gui.InputBegan, function(input)
-			if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		gui.InputBegan:Connect(function(input)
+			if isPress(input) then
 				dragTarget = target
-				updateDrag()
+				updateDrag(input)
+				beginDrag(popup, input, updateDrag, endDrag)
 			end
 		end)
 	end
@@ -2544,21 +2674,7 @@ local function newColorPopup(getAnchor, title, zIndex)
 	bindDrag(items.SVBox.Instance, "SV")
 	bindDrag(items.HueBar.Instance, "Hue")
 	bindDrag(items.AlphaBar.Instance, "Alpha")
-	Library:Connect(UserInputService.InputChanged, function(input)
-		if dragTarget and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			updateDrag()
-		end
-	end)
-	Library:Connect(UserInputService.InputEnded, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragTarget = nil
-
-			return
-		elseif input.UserInputType == Enum.UserInputType.Touch then
-			dragTarget = nil
-		end
-	end)
-	Library:Connect(items.HexInput.Instance.FocusLost, function()
+	items.HexInput.Instance.FocusLost:Connect(function()
 		local hex = string.gsub(items.HexInput.Instance.Text, "#", "")
 		local ok, parsed = pcall(Color3.fromHex, hex)
 
@@ -2629,16 +2745,28 @@ end
 function Library:LoadConfig(source)
 	local data = HttpService:JSONDecode(source)
 
+	if type(data) ~= "table" then
+		error("config is not an object", 2)
+	end
+
+	local wasSilent = Library.Silent
+
 	Library.Silent = true
 
 	for k, v in data do
 		local setter = Library.SetFlags[k]
 
 		if setter and not sameValue(Library.Flags[k], v) then
-			if type(v) == "table" and v.__color then
-				setter(Color3.fromHex(v.__color), v.__alpha)
-			else
-				setter(v)
+			local ok, err = pcall(function()
+				if type(v) == "table" and v.__color then
+					setter(Color3.fromHex(v.__color), v.__alpha)
+				else
+					setter(v)
+				end
+			end)
+
+			if not ok then
+				warn(err)
 			end
 		end
 	end
@@ -2647,7 +2775,7 @@ function Library:LoadConfig(source)
 		for k, v in data.__theme do
 			local ok, parsed = pcall(Color3.fromHex, v)
 
-			if ok then
+			if ok and Library.Theme[k] ~= nil then
 				Library.Theme[k] = parsed
 			end
 		end
@@ -2656,7 +2784,7 @@ function Library:LoadConfig(source)
 		Library.ThemeDirty = true
 	end
 
-	Library.Silent = false
+	Library.Silent = wasSilent
 end
 function Library:Notification(options)
 	if Library.Silent or Library.NotifsHidden then
@@ -2712,8 +2840,10 @@ function Library:Notification(options)
 
 	applyIcon(closeButton.Instance, "10747384394")
 
+	local descriptionLabel
+
 	if description ~= "" then
-		newLabel({
+		descriptionLabel = newLabel({
 			Parent = card.Instance,
 			Text = description,
 			Wrapped = true,
@@ -2799,6 +2929,23 @@ function Library:Notification(options)
 		end)
 	end
 
+	if descriptionLabel then
+		local function fitDescription()
+			local label = descriptionLabel.Instance
+			local real = label.TextBounds.Y
+
+			if not notification.Dead and real > label.Size.Y.Offset + 0.5 then
+				notification.Height += real - label.Size.Y.Offset
+				label.Size = UDim2.new(1, -28, 0, real)
+				card.Instance.Size = UDim2.fromOffset(330, notification.Height)
+				restack()
+			end
+		end
+
+		descriptionLabel:Connect(descriptionLabel.Instance:GetPropertyChangedSignal("TextBounds"), fitDescription)
+		fitDescription()
+	end
+
 	closeButton:Connect("MouseButton1Down", dismiss)
 	Library:Tween({
 		Size = UDim2.new(0, 0, 1, 0)
@@ -2816,9 +2963,10 @@ local function initRowHost(host, frame, width, onResize)
 	host.PrevNoDivider = false
 	host.AddRow = function(self, height, noDivider)
 		local zIndex = frame.Instance.ZIndex
+		local divider
 
 		if host.RowCount > 0 and not host.PrevNoDivider then
-			local divider = newFrame({
+			divider = newFrame({
 				Parent = frame.Instance,
 				Pos = UDim2.fromOffset(15, host.NextY),
 				Size = UDim2.fromOffset(width - 30, 1),
@@ -2839,7 +2987,9 @@ local function initRowHost(host, frame, width, onResize)
 
 		table.insert(host.Rows, {
 			Object = row,
-			Y = host.NextY
+			Y = host.NextY,
+			Height = height,
+			Divider = divider
 		})
 		host.NextY += height
 		host.RowCount += 1
@@ -2847,6 +2997,34 @@ local function initRowHost(host, frame, width, onResize)
 		onResize(host.NextY)
 
 		return row
+	end
+	host.ResizeRow = function(self, row, height)
+		local y = 0
+		local changed = false
+
+		for _, entry in host.Rows do
+			if entry.Object == row and entry.Height ~= height then
+				entry.Height = height
+				entry.Object.Instance.Size = UDim2.new(1, 0, 0, height)
+				changed = true
+			end
+
+			if changed then
+				if entry.Divider then
+					entry.Divider.Instance.Position = UDim2.fromOffset(15, y)
+				end
+
+				entry.Y = y
+				entry.Object.Instance.Position = UDim2.fromOffset(0, y)
+			end
+
+			y += entry.Height
+		end
+
+		if changed then
+			host.NextY = y
+			onResize(y)
+		end
 	end
 	attachGroupLock(host, frame, (frame.Instance and frame.Instance.ZIndex or 3) + 40)
 end
@@ -3550,7 +3728,17 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		keybind:Sync()
 		listRow:SetVisible(keybind.ShowInBinds)
 	end)
-	Library:Connect(UserInputService.InputBegan, function(input, processed)
+	local function matches(input)
+		local key = keybind.Key
+
+		if key.EnumType == Enum.KeyCode then
+			return input.KeyCode == key
+		end
+
+		return key.EnumType == Enum.UserInputType and input.UserInputType == key
+	end
+
+	local function onBegan(input, processed)
 		if keybind.Locked then
 			return
 		end
@@ -3585,11 +3773,7 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 			return
 		end
 
-		if UserInputService:GetFocusedTextBox() then
-			return
-		end
-
-		if (keybind.Key.EnumType ~= Enum.KeyCode or input.KeyCode ~= keybind.Key) and (keybind.Key.EnumType ~= Enum.UserInputType or input.UserInputType ~= keybind.Key) then
+		if UserInputService:GetFocusedTextBox() or not matches(input) then
 			return
 		end
 
@@ -3598,20 +3782,22 @@ local function newKeybind(section, toggle, row, options, rightOffset)
 		else
 			toggle:Set(true)
 		end
-	end)
-	Library:Connect(UserInputService.InputEnded, function(input)
-		if keybind.Locked then
+	end
+
+	local function onEnded(input)
+		if keybind.Locked or not keybind.Key or keybind.Mode ~= "Hold" then
 			return
 		end
 
-		if not keybind.Key or keybind.Mode ~= "Hold" then
-			return
-		end
-
-		if keybind.Key.EnumType == Enum.KeyCode and input.KeyCode == keybind.Key or keybind.Key.EnumType == Enum.UserInputType and input.UserInputType == keybind.Key then
+		if matches(input) then
 			toggle:Set(false)
 		end
-	end)
+	end
+
+	table.insert(KeybindHooks, {
+		Began = onBegan,
+		Ended = onEnded
+	})
 
 	local originalSet = toggle.Set
 
@@ -3770,6 +3956,10 @@ function Library:Toggle(options, ...)
 	return toggle
 end
 
+local SliderDrag = setmetatable({}, {
+	__mode = "k"
+})
+
 local function newSliderTrack(row, zIndex, width)
 	local track = newFrame({
 		Parent = row.Instance,
@@ -3887,10 +4077,12 @@ function Library:Slider(options, ...)
 		MinValue = minimum,
 		MaxValue = maximum
 	}
-	local dragging = false
+	local function snap(value)
+		return math.clamp(Library:Round(math.clamp(value, minimum, maximum), step), minimum, maximum)
+	end
 
 	slider.Set = function(self, value, instant)
-		local rounded = Library:Round(math.clamp(value, minimum, maximum), step)
+		local rounded = snap(value)
 
 		slider.Value = rounded
 
@@ -3909,36 +4101,34 @@ function Library:Slider(options, ...)
 		Library:SafeCall(options.Callback, rounded)
 	end
 
-	local function updateFromPointer()
-		slider:Set(minimum + (maximum - minimum) * math.clamp(((UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)).X - track.Instance.AbsolutePosition.X) / track.Instance.AbsoluteSize.X, 0, 1))
+	local function slideTo(value, force)
+		if slider.Locked then
+			return
+		end
+
+		if force or snap(value) ~= slider.Value then
+			slider:Set(value)
+		end
 	end
 
-	Library:Connect(dragArea.Instance.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 then
-			dragging = true
-			setBubbleVisible(true)
-			updateFromPointer()
+	local function updateFromPointer(input, force)
+		local fraction = math.clamp((pointerPosition(input).X - track.Instance.AbsolutePosition.X) / track.Instance.AbsoluteSize.X, 0, 1)
 
-			return
-		elseif input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
+		slideTo(minimum + (maximum - minimum) * fraction, force)
+	end
+
+	local function endDrag()
+		setBubbleVisible(false)
+	end
+
+	dragArea.Instance.InputBegan:Connect(function(input)
+		if isPress(input) then
 			setBubbleVisible(true)
-			updateFromPointer()
+			updateFromPointer(input, true)
+			beginDrag(slider, input, updateFromPointer, endDrag)
 		end
 	end)
-	Library:Connect(UserInputService.InputChanged, function(input)
-		if dragging then
-			if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
-				updateFromPointer()
-			end
-		end
-	end)
-	Library:Connect(UserInputService.InputEnded, function(input)
-		if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and dragging then
-			dragging = false
-			setBubbleVisible(false)
-		end
-	end)
+	SliderDrag[slider] = slideTo
 
 	if options.Flag then
 		Library.SetFlags[options.Flag] = function(value)
@@ -4013,12 +4203,11 @@ function Library:RangeSlider(options, ...)
 		MinValue = minimum,
 		MaxValue = maximum
 	}
-	local dragging = false
 	local activeHandle = "Max"
 
-	range.Set = function(self, low, high, instant, changedHandle)
-		local min = Library:Round(math.clamp(low, minimum, maximum), step)
-		local max = Library:Round(math.clamp(high, minimum, maximum), step)
+	local function resolve(low, high, changedHandle)
+		local min = math.clamp(Library:Round(math.clamp(low, minimum, maximum), step), minimum, maximum)
+		local max = math.clamp(Library:Round(math.clamp(high, minimum, maximum), step), minimum, maximum)
 
 		if max - min < minGap then
 			if changedHandle == "Min" then
@@ -4033,11 +4222,14 @@ function Library:RangeSlider(options, ...)
 		end
 
 		if max < min then
-			local swap = min
-
-			min = max
-			max = swap
+			min, max = max, min
 		end
+
+		return min, max
+	end
+
+	range.Set = function(self, low, high, instant, changedHandle)
+		local min, max = resolve(low, high, changedHandle)
 
 		range.Min = min
 		range.Max = max
@@ -4065,24 +4257,38 @@ function Library:RangeSlider(options, ...)
 		Library:SafeCall(options.Callback, min, max)
 	end
 
-	local function updateFromPointer()
-		local value = minimum + (maximum - minimum) * math.clamp(((UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)).X - track.Instance.AbsolutePosition.X) / track.Instance.AbsoluteSize.X, 0, 1)
+	local function slideTo(handle, value, force)
+		if range.Locked then
+			return
+		end
 
-		if activeHandle == "Min" then
-			range:Set(value, range.Max, false, "Min")
-		else
-			range:Set(range.Min, value, false, "Max")
+		local low = handle == "Min" and value or range.Min
+		local high = handle == "Min" and range.Max or value
+		local min, max = resolve(low, high, handle)
+
+		if force or min ~= range.Min or max ~= range.Max then
+			range:Set(low, high, false, handle)
 		end
 	end
 
-	Library:Connect(dragArea.Instance.InputBegan, function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			local pointer = UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)
+	local function updateFromPointer(input, force)
+		local fraction = math.clamp((pointerPosition(input).X - track.Instance.AbsolutePosition.X) / track.Instance.AbsoluteSize.X, 0, 1)
+
+		slideTo(activeHandle, minimum + (maximum - minimum) * fraction, force)
+	end
+
+	local function endDrag()
+		setMinBubbleVisible(false)
+		setMaxBubbleVisible(false)
+	end
+
+	dragArea.Instance.InputBegan:Connect(function(input)
+		if isPress(input) then
+			local pointer = pointerPosition(input)
 			local absolutePosition = fill.Instance.AbsolutePosition
 			local absoluteSize = fill.Instance.AbsoluteSize
 
 			activeHandle = math.abs(pointer.X - absolutePosition.X) < math.abs(pointer.X - (absolutePosition.X + absoluteSize.X)) and "Min" or "Max"
-			dragging = true
 
 			if activeHandle == "Min" then
 				setMinBubbleVisible(true)
@@ -4090,21 +4296,11 @@ function Library:RangeSlider(options, ...)
 				setMaxBubbleVisible(true)
 			end
 
-			updateFromPointer()
+			updateFromPointer(input, true)
+			beginDrag(range, input, updateFromPointer, endDrag)
 		end
 	end)
-	Library:Connect(UserInputService.InputChanged, function(input)
-		if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-			updateFromPointer()
-		end
-	end)
-	Library:Connect(UserInputService.InputEnded, function(input)
-		if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and dragging then
-			dragging = false
-			setMinBubbleVisible(false)
-			setMaxBubbleVisible(false)
-		end
-	end)
+	SliderDrag[range] = slideTo
 
 	if options.Flag then
 		Library.SetFlags[options.Flag] = function(data)
@@ -4129,6 +4325,20 @@ function Library:RangeSlider(options, ...)
 
 	return range
 end
+local function joinValues(list)
+	if #list == 0 then
+		return "None"
+	end
+
+	local names = table.create(#list)
+
+	for index, value in list do
+		names[index] = tostring(value)
+	end
+
+	return table.concat(names, ", ")
+end
+
 function Library:Dropdown(options, ...)
 	options = readArgs("Dropdown", options, ...)
 	local optionList = options.Options or {}
@@ -4201,7 +4411,7 @@ function Library:Dropdown(options, ...)
 			end
 
 			dropdown.Value = value
-			valueLabel.Instance.Text = #value > 0 and table.concat(value, ", ") or "None"
+			valueLabel.Instance.Text = joinValues(value)
 
 			if options.Flag then
 				Library.Flags[options.Flag] = value
@@ -4371,6 +4581,10 @@ function Library:Textbox(options, ...)
 
 		boxes[k] = input
 		textbox.Values[k] = v.Default and tostring(v.Default) or ""
+
+		if v.Flag and textbox.Values[k] ~= "" then
+			Library.Flags[v.Flag] = textbox.Values[k]
+		end
 
 		local function store(shouldFire)
 			textbox.Values[k] = input.Instance.Text
@@ -4568,10 +4782,20 @@ function Library:Colorpicker(options, ...)
 end
 function Library:Paragraph(options, ...)
 	options = readArgs("Paragraph", options, ...)
+	local host = self
 	local width = self.Width
 	local content = options.Content or ""
-	local bounds = content ~= "" and getTextBounds(content, 13, width - 30, Library.Font) or Vector2.new(0, 0)
-	local row = self:AddRow(28 + (content ~= "" and bounds.Y + 8 or 4), options.NoDivider)
+
+	local function measure(text)
+		return text ~= "" and getTextBounds(text, 13, width - 30, Library.Font) or Vector2.new(0, 0)
+	end
+
+	local function rowHeight(text, bounds)
+		return 28 + (text ~= "" and bounds.Y + 8 or 4)
+	end
+
+	local bounds = measure(content)
+	local row = self:AddRow(rowHeight(content, bounds), options.NoDivider)
 	local zIndex = row.Instance.ZIndex
 	local titleLabel = newLabel({
 		Parent = row.Instance,
@@ -4582,18 +4806,35 @@ function Library:Paragraph(options, ...)
 	})
 	local contentLabel
 
-	if content ~= "" then
+	local function fitContent()
+		local label = contentLabel.Instance
+		local real = label.TextBounds.Y
+
+		if real > label.Size.Y.Offset + 0.5 then
+			label.Size = UDim2.new(1, -30, 0, real)
+			host:ResizeRow(row, rowHeight(label.Text, Vector2.new(0, real)))
+		end
+	end
+
+	local function makeContent(text, size)
 		contentLabel = newLabel({
 			Parent = row.Instance,
-			Text = content,
+			Text = text,
 			TextSize = 13,
 			Wrapped = true,
 			Pos = UDim2.fromOffset(15, 27),
-			Size = UDim2.new(1, -30, 0, bounds.Y),
+			Size = UDim2.new(1, -30, 0, size.Y),
 			Color = "DimText",
 			YAlign = Enum.TextYAlignment.Top,
 			Z = zIndex + 1
 		})
+
+		contentLabel:Connect(contentLabel.Instance:GetPropertyChangedSignal("TextBounds"), fitContent)
+		fitContent()
+	end
+
+	if content ~= "" then
+		makeContent(content, bounds)
 	end
 
 	local paragraph = {
@@ -4601,8 +4842,21 @@ function Library:Paragraph(options, ...)
 			titleLabel.Instance.Text = text
 		end,
 		SetContent = function(self, text)
+			text = tostring(text or "")
+
+			local size = measure(text)
+
 			if contentLabel then
 				contentLabel.Instance.Text = text
+				contentLabel.Instance.Size = UDim2.new(1, -30, 0, size.Y)
+			elseif text ~= "" then
+				makeContent(text, size)
+			end
+
+			host:ResizeRow(row, rowHeight(text, size))
+
+			if contentLabel then
+				fitContent()
 			end
 		end
 	}
@@ -4611,6 +4865,39 @@ function Library:Paragraph(options, ...)
 
 	return paragraph
 end
+local placeName
+local placeWaiters
+
+local function getPlaceName()
+	if placeName ~= nil then
+		return placeName or nil
+	end
+
+	if placeWaiters then
+		table.insert(placeWaiters, coroutine.running())
+
+		return coroutine.yield()
+	end
+
+	placeWaiters = {}
+
+	local ok, info = pcall(function()
+		return MarketplaceService:GetProductInfo(game.PlaceId)
+	end)
+
+	placeName = ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" and info.Name or false
+
+	local waiting = placeWaiters
+
+	placeWaiters = nil
+
+	for _, thread in waiting do
+		task.spawn(thread, placeName or nil)
+	end
+
+	return placeName or nil
+end
+
 function Library:Window(options, ...)
 	options = readArgs("Window", options, ...)
 	local window = {
@@ -4624,6 +4911,7 @@ function Library:Window(options, ...)
 		SidebarY = 0,
 		CurrentCategory = nil,
 		IsOpen = true,
+		Wanted = true,
 		Debounce = false,
 		IntroPlayed = false
 	}
@@ -4794,12 +5082,10 @@ function Library:Window(options, ...)
 		Z = 4
 	})
 	Library:Thread(function()
-		local ok, info = pcall(function()
-			return MarketplaceService:GetProductInfo(game.PlaceId)
-		end)
+		local name = getPlaceName()
 
-		if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
-			items.ProfileGame.Instance.Text = info.Name
+		if name then
+			items.ProfileGame.Instance.Text = name
 		end
 	end)
 	items.ProfileHit = newHitbox(items.Profile.Instance, 6)
@@ -5024,6 +5310,9 @@ function Library:Window(options, ...)
 		items.MainFrame.Instance.Position = UDim2.new(0.5, 0, 0.5, 0)
 	end
 	window.SetOpen = function(self, open)
+		open = open and true or false
+		window.Wanted = open
+
 		if window.Debounce or window.IsOpen == open then
 			return
 		end
@@ -5037,6 +5326,10 @@ function Library:Window(options, ...)
 
 		items.MainFrame:FadeDescendants(open, function()
 			window.Debounce = false
+
+			if window.Wanted ~= window.IsOpen then
+				window:SetOpen(window.Wanted)
+			end
 		end)
 
 		if Library.KeybindListObj and not Library.KeybindPinned then
@@ -5057,7 +5350,7 @@ function Library:Window(options, ...)
 		end
 	end)
 
-	if IsMobile then
+	do
 		local function defaultMobileButtonPosition()
 			local viewport = workspace.CurrentCamera.ViewportSize / Library:GetScreenScale()
 			local x = math.clamp(viewport.X * 0.62 - 22, 0, viewport.X - 44)
@@ -5104,10 +5397,16 @@ function Library:Window(options, ...)
 				Z = 96
 			})
 		end
+		local wasDragged = Library:MakeDraggable(mobileButton.Instance)
+
 		mobileButton:Connect("MouseButton1Click", function()
-			window:SetOpen(not window.IsOpen)
+			if not wasDragged() then
+				window:SetOpen(not window.IsOpen)
+			end
 		end)
-		Library:MakeDraggable(mobileButton.Instance)
+
+		mobileButton.Instance.Visible = IsMobile or not Library.MobileButtonHidden
+		table.insert(Library.MobileButtons, mobileButton.Instance)
 	end
 
 	local searchFrame = newFrame({
@@ -5282,30 +5581,31 @@ function Library:Window(options, ...)
 
 				refreshMini(true)
 
-				local miniDragging = false
 				local miniHandle = "Max"
+				local slideTo = SliderDrag[v.Ref]
 
-				local function updateMini()
+				local function updateMini(input, force)
 					if not miniTrack.Instance.Parent then
 						return
 					end
 
-					local value = v.Ref.MinValue + (v.Ref.MaxValue - v.Ref.MinValue) * math.clamp(((UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)).X - miniTrack.Instance.AbsolutePosition.X) / miniTrack.Instance.AbsoluteSize.X, 0, 1)
+					local value = v.Ref.MinValue + (v.Ref.MaxValue - v.Ref.MinValue) * math.clamp((pointerPosition(input).X - miniTrack.Instance.AbsolutePosition.X) / miniTrack.Instance.AbsoluteSize.X, 0, 1)
 
 					if isRange then
-						if miniHandle == "Min" then
-							v.Ref:Set(value, v.Ref.Max, false, "Min")
-						else
-							v.Ref:Set(v.Ref.Min, value, false, "Max")
-						end
+						slideTo(miniHandle, value, force)
 					else
-						v.Ref:Set(value)
+						slideTo(value, force)
 					end
 
 					refreshMini()
 				end
 
-				Library:Connect(Library:Create("TextButton", {
+				local function endMini()
+					setMiniMinVisible(false)
+					setMiniMaxVisible(false)
+				end
+
+				Library:Create("TextButton", {
 					Parent = resultRow.Instance,
 					Name = "\0",
 					Text = "",
@@ -5315,10 +5615,10 @@ function Library:Window(options, ...)
 					Size = UDim2.fromOffset(120, 20),
 					ZIndex = 70,
 					BorderSizePixel = 0
-				}).Instance.InputBegan, function(input)
-					if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+				}).Instance.InputBegan:Connect(function(input)
+					if isPress(input) then
 						if isRange then
-							local fraction = math.clamp(((UserInputService:GetMouseLocation() - Vector2.new(0, InsetY)).X - miniTrack.Instance.AbsolutePosition.X) / miniTrack.Instance.AbsoluteSize.X, 0, 1)
+							local fraction = math.clamp((pointerPosition(input).X - miniTrack.Instance.AbsolutePosition.X) / miniTrack.Instance.AbsoluteSize.X, 0, 1)
 							local span = math.max(v.Ref.MaxValue - v.Ref.MinValue, 0.0001)
 							local highFraction = (v.Ref.Max - v.Ref.MinValue) / span
 
@@ -5334,20 +5634,8 @@ function Library:Window(options, ...)
 							setMiniMaxVisible(true)
 						end
 
-						miniDragging = true
-						updateMini()
-					end
-				end)
-				Library:Connect(UserInputService.InputChanged, function(input)
-					if miniDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-						updateMini()
-					end
-				end)
-				Library:Connect(UserInputService.InputEnded, function(input)
-					if (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) and miniDragging then
-						miniDragging = false
-						setMiniMinVisible(false)
-						setMiniMaxVisible(false)
+						updateMini(input, true)
+						beginDrag(miniTrack, input, updateMini, endMini)
 					end
 				end)
 			elseif v.Kind == "Textbox" then
@@ -5369,7 +5657,7 @@ function Library:Window(options, ...)
 					Z = 67
 				})
 
-				Library:Connect(miniInput.Instance.FocusLost, function()
+				miniInput.Instance.FocusLost:Connect(function()
 					v.Ref:Set(1, miniInput.Instance.Text)
 				end)
 			elseif v.Kind == "Button" then
@@ -5421,7 +5709,7 @@ function Library:Window(options, ...)
 				})
 
 				if v.Ref.Multi then
-					miniLabel.Instance.Text = #v.Ref.Value > 0 and table.concat(v.Ref.Value, ", ") or "None"
+					miniLabel.Instance.Text = joinValues(v.Ref.Value)
 				else
 					miniLabel.Instance.Text = v.Ref.Value ~= nil and tostring(v.Ref.Value) or "None"
 				end
@@ -5639,6 +5927,21 @@ function Library:Window(options, ...)
 	local function configPath(name)
 		return Library.ConfigFolder .. "/" .. name .. ".json"
 	end
+	local function loadConfigFile(name, icon)
+		local ok, err = pcall(function()
+			Library:LoadConfig(readfile(configPath(name)))
+		end)
+
+		if not ok then
+			warn(err)
+		end
+
+		Library:Notification({
+			Name = "Configs",
+			Description = ok and "Loaded \"" .. name .. "\"." or "Couldn't load \"" .. name .. "\".",
+			Icon = ok and icon or "alert-triangle"
+		})
+	end
 	local function resizeConfigs()
 		local size = UDim2.fromOffset(230, 105 + math.clamp(#configRows * 38 + 8, 46, 202))
 
@@ -5681,15 +5984,8 @@ function Library:Window(options, ...)
 					return
 				end
 
-				local path = configPath(menuTarget)
-
-				if isfile(path) then
-					Library:LoadConfig(readfile(path))
-					Library:Notification({
-						Name = "Configs",
-						Description = "Loaded \"" .. menuTarget .. "\".",
-						Icon = "rotate-ccw"
-					})
+				if isfile(configPath(menuTarget)) then
+					loadConfigFile(menuTarget, "rotate-ccw")
 				end
 			end
 		},
@@ -5918,12 +6214,7 @@ function Library:Window(options, ...)
 
 			Library.SelectedConfig = name
 			refreshSelected()
-			Library:LoadConfig(readfile(path))
-			Library:Notification({
-				Name = "Configs",
-				Description = "Loaded \"" .. name .. "\".",
-				Icon = "check"
-			})
+			loadConfigFile(name, "check")
 		end)
 		moreButton:Connect("MouseButton1Down", function()
 			menuTarget = name
@@ -5980,11 +6271,12 @@ function Library:Window(options, ...)
 
 	presetsPopup.OnPick = function(option)
 		Library:SetPreset(option.Preset)
-
-		for _, v in presetsPopup.Order do
-			v:Set(v == option)
-		end
 	end
+	table.insert(PresetMarkers, function(name)
+		for _, v in presetsPopup.Order do
+			v:Set(v.Preset == name)
+		end
+	end)
 	presetsHit:Connect("MouseButton1Down", function()
 		presetsPopup:SetOpen(not presetsPopup.IsOpen)
 	end)
@@ -6032,7 +6324,7 @@ function Library:Window(options, ...)
 	local settingsFrame = newFrame({
 		Parent = Library.UnusedHolder.Instance,
 		Visible = false,
-		Size = UDim2.fromOffset(220, 212),
+		Size = UDim2.fromOffset(220, IsMobile and 212 or 244),
 		Color = "Section",
 		Round = 10,
 		Z = 45
@@ -6121,12 +6413,13 @@ function Library:Window(options, ...)
 	end
 
 	scalePopup.OnPick = function(option)
-		for _, v in scalePopup.Order do
-			v:Set(v == option, true)
-		end
-
 		Library:SetUIScale(scaleValues[option.Name] or 1)
 	end
+	table.insert(ScaleMarkers, function(scale)
+		for _, v in scalePopup.Order do
+			v:Set(scaleValues[v.Name] == scale, true)
+		end
+	end)
 	scaleHit:Connect("MouseButton1Down", function()
 		scalePopup:SetOpen(not scalePopup.IsOpen)
 	end)
@@ -6164,12 +6457,13 @@ function Library:Window(options, ...)
 	end
 
 	stylePopup.OnPick = function(option)
-		for _, v in stylePopup.Order do
-			v:Set(v == option)
-		end
-
 		Library:SetPreset(option.Name)
 	end
+	table.insert(PresetMarkers, function(name)
+		for _, v in stylePopup.Order do
+			v:Set(v.Name == name)
+		end
+	end)
 	styleHit:Connect("MouseButton1Down", function()
 		stylePopup:SetOpen(not stylePopup.IsOpen)
 	end)
@@ -6289,10 +6583,29 @@ function Library:Window(options, ...)
 			end
 		end
 	end)
+	if not IsMobile then
+		local mobileRow = newSettingsRow(202, "menu", "Hide Mobile Button")
+		local mobileCheckbox = newCheckbox(mobileRow.Instance, UDim2.new(1, -22, 0, 6), 47)
+
+		mobileCheckbox:SetVisual(Library.MobileButtonHidden, true)
+		newHitbox(mobileRow.Instance, 48):Connect("MouseButton1Down", function()
+			Library.MobileButtonHidden = not Library.MobileButtonHidden
+			mobileCheckbox:SetVisual(Library.MobileButtonHidden)
+
+			for _, button in Library.MobileButtons do
+				button.Visible = not Library.MobileButtonHidden
+			end
+		end)
+	end
+
 	items.ProfileHit:Connect("MouseButton1Down", function()
 		settingsPopup:SetOpen(not settingsPopup.IsOpen)
 	end)
 	window.Watermark = function()
+		if Library.WatermarkHandle then
+			return Library.WatermarkHandle
+		end
+
 		local bar = newFrame({
 			Parent = Library.Holder.Instance,
 			Anchor = Vector2.new(0.5, 0),
@@ -6397,13 +6710,7 @@ function Library:Window(options, ...)
 		local clockStat = addStat(os.date("%H:%M:%S"))
 
 		Library:Thread(function()
-			local ok, parsed = pcall(function()
-				return MarketplaceService:GetProductInfo(game.PlaceId)
-			end)
-			local instance = gameStat.Instance
-			local name = ok and parsed.Name
-
-			instance.Text = name or "Unknown"
+			gameStat.Instance.Text = getPlaceName() or "Unknown"
 		end)
 
 		local frames = 0
@@ -6428,8 +6735,7 @@ function Library:Window(options, ...)
 		bar.Instance.Visible = not Library.WatermarkHidden
 		Library.WatermarkBar = bar
 		Library:MakeDraggable(bar.Instance)
-
-		return {
+		Library.WatermarkHandle = {
 			Instance = bar.Instance,
 			SetIcon = function(self, icon)
 				applyIcon(barIcon.Instance, icon)
@@ -6438,6 +6744,8 @@ function Library:Window(options, ...)
 				barName.Instance.Text = name
 			end
 		}
+
+		return Library.WatermarkHandle
 	end
 	window.PlayIntro = function()
 		if window.IntroPlayed then
