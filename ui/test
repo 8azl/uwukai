@@ -1,3 +1,6 @@
+---fixed
+
+
 if not LPH_OBFUSCATED then
     LPH_ENCFUNC = function(callback) return callback end
     LPH_NO_VIRTUALIZE = function(...) return ... end
@@ -3723,8 +3726,15 @@ function Library:create_ui()
             self:update_sections(LeftSection, RightSection)
         end
         Tab.MouseButton1Click:Connect(function()
+            local live_left, live_right = LeftSection, RightSection
+            for _, info in ipairs(self._tabs_list or {}) do
+                if info.tab_btn == Tab and info.left and info.right then
+                    live_left, live_right = info.left, info.right
+                    break
+                end
+            end
             self:update_tabs(Tab)
-            self:update_sections(LeftSection, RightSection)
+            self:update_sections(live_left, live_right)
         end)
         function TabManager:create_module(settings: any)
             settings = settings or {}
@@ -6134,8 +6144,15 @@ function Library:create_ui()
 
         local self_lib = self
         function TabManager:select()
+            local live_left, live_right = LeftSection, RightSection
+            for _, info in ipairs(self_lib._tabs_list or {}) do
+                if info.tab_btn == Tab and info.left and info.right then
+                    live_left, live_right = info.left, info.right
+                    break
+                end
+            end
             self_lib:update_tabs(Tab)
-            self_lib:update_sections(LeftSection, RightSection)
+            self_lib:update_sections(live_left, live_right)
         end
 
         self._section_count = 0
@@ -6520,9 +6537,47 @@ end
 
 local function pivot_corner(parent, radius)
     local c = Instance.new("UICorner")
-    c.CornerRadius = radius >= 1 and UDim.new(1, 0) or UDim.new(0, radius)
+    c.CornerRadius = UDim.new(0, radius)
     c.Parent = parent
     return c
+end
+
+local function pivot_circle(parent)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(1, 0)
+    c.Parent = parent
+    return c
+end
+
+-- Real Lucide icons from the same lucide-roblox-direct spritesheets Blossom uses.
+-- Each entry: { sheet asset, rect size, rect offset } at 24px.
+local PIVOT_LUCIDE_SHEETS = { "rbxassetid://136111683851629", "rbxassetid://135883070486325" }
+local PIVOT_LUCIDE = {
+    key = { 1, 775, 275 },
+    search = { 1, 650, 825 },
+    clock = { 1, 200, 525 },
+    gauge = { 1, 225, 725 },
+    activity = { 1, 25, 25 },
+    users = { 2, 325, 125 },
+    discord = { 1, 500, 650 },
+    eye = { 1, 175, 675 },
+    settings = { 1, 825, 675 },
+    save = { 1, 825, 625 },
+    wifi = { 2, 275, 250 },
+    sliders = { 1, 800, 775 },
+    compass = { 1, 75, 675 },
+}
+
+local function pivot_set_lucide(image, name)
+    local icon = PIVOT_LUCIDE[name]
+    if not image or not icon then
+        return image
+    end
+    image.Image = PIVOT_LUCIDE_SHEETS[icon[1]]
+    image.ImageRectSize = Vector2.new(24, 24)
+    image.ImageRectOffset = Vector2.new(icon[2], icon[3])
+    image.ScaleType = Enum.ScaleType.Stretch
+    return image
 end
 
 local function pivot_stroke(parent, color, transparency)
@@ -6660,24 +6715,101 @@ local function pivot_remaining(seconds)
     return m .. "m"
 end
 
+local function pivot_hash_ophyn(seed)
+    local bxor = bit32 and bit32.bxor
+    local parts = {}
+    for round = 1, 4 do
+        local h = (2166136261 + round * 16777619) % 4294967296
+        local input = seed .. "|" .. round
+        for i = 1, #input do
+            local b = input:byte(i)
+            h = bxor and bxor(h, b) or ((h + b) % 4294967296)
+            h = (h * 16777619) % 4294967296
+        end
+        parts[round] = string.format("%08x", h)
+    end
+    return table.concat(parts)
+end
+
+local function pivot_clean_key(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    value = pivot_trim(value)
+    if value == "" then
+        return nil
+    end
+    return value
+end
+
+-- Same lookup order the Pivot loader uses, plus the saved key files in the executor workspace.
 local function pivot_script_key(self)
     local opts = self._pivot_options or {}
-    local key = opts.Key or opts.key
-    if type(key) ~= "string" or pivot_trim(key) == "" then
-        local env = getgenv()
-        key = env and env.script_key
+    local ok_global, global_key = pcall(function()
+        return script_key
+    end)
+    local key = ok_global and pivot_clean_key(global_key) or nil
+    local env
+    pcall(function()
+        env = getgenv()
+    end)
+    if not key and type(env) == "table" then
+        key = pivot_clean_key(rawget(env, "script_key"))
     end
-    if type(key) ~= "string" or pivot_trim(key) == "" then
-        key = rawget(_G, "script_key")
+    if not key then
+        key = pivot_clean_key(rawget(_G, "script_key"))
     end
-    if type(key) ~= "string" then
+    if not key and type(env) == "table" then
+        key = pivot_clean_key(rawget(env, "ScriptKey"))
+    end
+    if not key then
+        key = pivot_clean_key(opts.Key) or pivot_clean_key(opts.key)
+    end
+    if key then
+        return key
+    end
+
+    local is_file = isfile or (syn and syn.isfile)
+    local read_file = readfile or (syn and syn.readfile)
+    local list_files = listfiles or (syn and syn.listfiles)
+    if type(is_file) ~= "function" or type(read_file) ~= "function" then
         return nil
     end
-    key = pivot_trim(key)
-    if key == "" then
+    local function read_key_file(path)
+        local ok_exists, exists = pcall(is_file, path)
+        if not ok_exists or not exists then
+            return nil
+        end
+        local ok_read, content = pcall(read_file, path)
+        if ok_read then
+            return pivot_clean_key(content)
+        end
         return nil
     end
-    return key
+
+    key = read_key_file("RONI/RONI_Key.txt")
+    if key then
+        return key
+    end
+    key = read_key_file("Pivot-KSY/" .. pivot_hash_ophyn("Pivot-KSY|Pivot"))
+    if key then
+        return key
+    end
+    if type(list_files) == "function" then
+        local ok_list, files = pcall(list_files, "RONI")
+        if ok_list and type(files) == "table" then
+            for _, path in ipairs(files) do
+                local normalized = tostring(path):gsub("\\", "/")
+                if normalized:lower():sub(-4) == ".txt" then
+                    key = read_key_file(normalized)
+                    if key then
+                        return key
+                    end
+                end
+            end
+        end
+    end
+    return nil
 end
 
 local function pivot_place_name()
@@ -6893,29 +7025,29 @@ function Library:_pivot_build_profile()
 
     local card = pivot_button({
         Name = "PivotProfile",
-        Position = UDim2.new(0, 10, 1, -56),
-        Size = UDim2.new(0, 144, 0, 46),
-        BackgroundColor3 = Color3.fromRGB(24, 24, 24),
-        BackgroundTransparency = 0.15,
+        Position = UDim2.new(0.026, 0, 1, -54),
+        Size = UDim2.new(0, 129, 0, 42),
+        BackgroundColor3 = Color3.fromRGB(20, 20, 20),
+        BackgroundTransparency = 0,
     }, handler)
     pivot_corner(card, 8)
-    local stroke = pivot_stroke(card, Color3.fromRGB(42, 42, 42), 0.35)
+    local stroke = pivot_stroke(card, Color3.fromRGB(38, 38, 38), 0.2)
 
     local avatar = pivot_image({
         Name = "Avatar",
         AnchorPoint = Vector2.new(0, 0.5),
         Position = UDim2.new(0, 8, 0.5, 0),
-        Size = UDim2.new(0, 30, 0, 30),
+        Size = UDim2.new(0, 28, 0, 28),
         BackgroundTransparency = 0,
-        BackgroundColor3 = Color3.fromRGB(34, 34, 34),
+        BackgroundColor3 = Color3.fromRGB(30, 30, 30),
         Image = "",
     }, card)
-    pivot_corner(avatar, 1)
+    pivot_circle(avatar)
 
     pivot_label({
         Name = "DisplayName",
-        Position = UDim2.new(0, 44, 0, 8),
-        Size = UDim2.new(1, -68, 0, 15),
+        Position = UDim2.new(0, 42, 0, 6),
+        Size = UDim2.new(1, -64, 0, 15),
         FontFace = PIVOT_FONT_SEMI,
         TextSize = 12,
         Text = display,
@@ -6923,8 +7055,8 @@ function Library:_pivot_build_profile()
     }, card)
     pivot_label({
         Name = "Username",
-        Position = UDim2.new(0, 44, 0, 24),
-        Size = UDim2.new(1, -68, 0, 13),
+        Position = UDim2.new(0, 42, 0, 22),
+        Size = UDim2.new(1, -64, 0, 13),
         FontFace = PIVOT_FONT_REG,
         TextSize = 10,
         TextColor3 = Color3.fromRGB(150, 150, 150),
@@ -6939,15 +7071,16 @@ function Library:_pivot_build_profile()
         Image = PIVOT_ICON_SETTINGS,
         ImageColor3 = Color3.fromRGB(170, 170, 170),
     }, card)
+    pivot_set_lucide(gear, "settings")
 
     card.MouseEnter:Connect(function()
-        pivot_tween(card, { BackgroundColor3 = Color3.fromRGB(32, 32, 32), BackgroundTransparency = 0 })
-        pivot_tween(stroke, { Transparency = 0.1 })
+        pivot_tween(card, { BackgroundColor3 = Color3.fromRGB(26, 26, 26), BackgroundTransparency = 0 })
+        pivot_tween(stroke, { Transparency = 0 })
         pivot_tween(gear, { ImageColor3 = Color3.fromRGB(255, 255, 255), Rotation = 30 })
     end)
     card.MouseLeave:Connect(function()
-        pivot_tween(card, { BackgroundColor3 = Color3.fromRGB(24, 24, 24), BackgroundTransparency = 0.15 })
-        pivot_tween(stroke, { Transparency = 0.35 })
+        pivot_tween(card, { BackgroundColor3 = Color3.fromRGB(20, 20, 20), BackgroundTransparency = 0 })
+        pivot_tween(stroke, { Transparency = 0.2 })
         pivot_tween(gear, { ImageColor3 = Color3.fromRGB(170, 170, 170), Rotation = 0 })
     end)
     card.MouseButton1Click:Connect(function()
@@ -7014,7 +7147,7 @@ function Library:_pivot_build_settings()
     scroll.BackgroundTransparency = 1
     scroll.BorderSizePixel = 0
     scroll.Position = UDim2.new(0, 12, 0, 44)
-    scroll.Size = UDim2.new(1, -24, 1, -54)
+    scroll.Size = UDim2.new(1, -24, 1, -56)
     scroll.ScrollBarThickness = 2
     scroll.ScrollBarImageColor3 = Color3.fromRGB(70, 70, 70)
     scroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
@@ -7022,12 +7155,12 @@ function Library:_pivot_build_settings()
     scroll.ZIndex = 41
     scroll.Parent = panel
     local layout = Instance.new("UIListLayout")
-    layout.Padding = UDim.new(0, 8)
+    layout.Padding = UDim.new(0, 5)
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = scroll
     local pad = Instance.new("UIPadding")
     pad.PaddingRight = UDim.new(0, 6)
-    pad.PaddingBottom = UDim.new(0, 6)
+    pad.PaddingBottom = UDim.new(0, 14)
     pad.Parent = scroll
 
     local order = 0
@@ -7052,7 +7185,7 @@ function Library:_pivot_build_settings()
 
     local function row(text, height)
         local r = pivot_frame({
-            Size = UDim2.new(1, 0, 0, height or 38),
+            Size = UDim2.new(1, 0, 0, height or 36),
             BackgroundColor3 = Color3.fromRGB(23, 23, 23),
             LayoutOrder = next_order(),
             ZIndex = 42,
@@ -7078,7 +7211,7 @@ function Library:_pivot_build_settings()
             BackgroundColor3 = initial and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(40, 40, 40),
             ZIndex = 43,
         }, parent)
-        pivot_corner(track, 1)
+        pivot_circle(track)
         local knob = pivot_frame({
             AnchorPoint = Vector2.new(0, 0.5),
             Position = initial and UDim2.new(1, -15, 0.5, 0) or UDim2.new(0, 3, 0.5, 0),
@@ -7086,7 +7219,7 @@ function Library:_pivot_build_settings()
             BackgroundColor3 = initial and Color3.fromRGB(18, 18, 18) or Color3.fromRGB(180, 180, 180),
             ZIndex = 44,
         }, track)
-        pivot_corner(knob, 1)
+        pivot_circle(knob)
         local state = initial == true
         local function paint(animate)
             local track_color = state and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(40, 40, 40)
@@ -7177,6 +7310,7 @@ function Library:_pivot_build_settings()
         ImageColor3 = Color3.fromRGB(170, 170, 170),
         ZIndex = 43,
     }, key_row)
+    pivot_set_lucide(key_icon, "key")
     key_row:FindFirstChildWhichIsA("TextLabel").Position = UDim2.new(0, 34, 0, 0)
     local key_chip = pivot_button({
         AnchorPoint = Vector2.new(1, 0.5),
@@ -7361,7 +7495,7 @@ function Library:_pivot_build_settings()
     list_pad.Parent = list_holder
     self._pivot_config_list = list_holder
 
-    local action_row = row("", 40)
+    local action_row = row("", 36)
     action_row:FindFirstChildWhichIsA("TextLabel").Text = ""
     self._pivot_selected_label = pivot_label({
         Position = UDim2.new(0, 12, 0, 0),
@@ -7597,6 +7731,31 @@ function Library:_pivot_toggle_settings()
     self:_pivot_open_settings(not self._pivot_settings_open)
 end
 
+function Library:_pivot_active_info()
+    for _, info in ipairs(self._tabs_list or {}) do
+        if info.tab_btn == self._active_tab_btn then
+            return info
+        end
+    end
+    return nil
+end
+
+function Library:_pivot_hide_sections()
+    local sections = self._pivot_refs.sections
+    for _, object in ipairs(sections:GetChildren()) do
+        if object:IsA("GuiObject") then
+            object.Visible = false
+        end
+    end
+end
+
+function Library:_pivot_restore_sections()
+    local info = self:_pivot_active_info()
+    if info and info.left and info.right then
+        self:update_sections(info.left, info.right)
+    end
+end
+
 function Library:_pivot_open_settings(open)
     local panel = self._pivot_settings
     if not panel then
@@ -7609,6 +7768,7 @@ function Library:_pivot_open_settings(open)
     self._pivot_settings_open = open
     Library:close_all_dropdowns()
     if open then
+        self:_pivot_hide_sections()
         self:_pivot_refresh_config_views()
         if self._pivot_key_chip and not self._pivot_capturing then
             self._pivot_key_chip.Text = self:get_toggle_keycode().Name
@@ -7625,6 +7785,7 @@ function Library:_pivot_open_settings(open)
             self._pivot_capturing = false
             Library._choosing_keybind = false
         end
+        self:_pivot_restore_sections()
         local tween = pivot_tween(panel, { Position = UDim2.new(0, 164, 0, 12) }, PIVOT_TWEEN_FAST)
         tween.Completed:Once(function()
             if not self._pivot_settings_open then
@@ -7685,132 +7846,142 @@ function Library:_pivot_build_home()
     layout.SortOrder = Enum.SortOrder.LayoutOrder
     layout.Parent = page
     local pad = Instance.new("UIPadding")
-    pad.PaddingTop = UDim.new(0, 16)
+    pad.PaddingTop = UDim.new(0, 14)
     pad.PaddingBottom = UDim.new(0, 16)
     pad.PaddingLeft = UDim.new(0, 2)
     pad.PaddingRight = UDim.new(0, 2)
     pad.Parent = page
 
-    -- Hero
-    local hero = pivot_frame({
-        Name = "Hero",
-        Size = UDim2.new(1, 0, 0, 118),
-        BackgroundColor3 = Color3.fromRGB(22, 22, 22),
-        ClipsDescendants = true,
+    local script_name = opts.Script or opts.script
+    local version = opts.Version or opts.version or opts.Build or opts.build
+    local hub_title = (type(script_name) == "string" and script_name ~= "") and script_name or "Pivot"
+    if version ~= nil and tostring(version) ~= "" then
+        hub_title = hub_title .. " " .. tostring(version)
+    end
+
+    local function card(name, parent, order, height)
+        local c = pivot_frame({
+            Name = name,
+            Size = UDim2.new(1, 0, 0, height),
+            BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+            LayoutOrder = order,
+            ClipsDescendants = true,
+        }, parent)
+        pivot_corner(c, 10)
+        pivot_stroke(c, Color3.fromRGB(36, 36, 36), 0)
+        return c
+    end
+
+    local function card_title(text, parent, icon)
+        local x = 14
+        if icon then
+            pivot_set_lucide(pivot_image({
+                Position = UDim2.new(0, 14, 0, 14),
+                Size = UDim2.new(0, 14, 0, 14),
+                ImageColor3 = Color3.fromRGB(170, 170, 170),
+            }, parent), icon)
+            x = 34
+        end
+        local t = pivot_label({
+            Position = UDim2.new(0, x, 0, 12),
+            Size = UDim2.new(1, -x - 14, 0, 18),
+            FontFace = PIVOT_FONT_SEMI,
+            TextSize = 12,
+            TextColor3 = Color3.fromRGB(225, 225, 225),
+            Text = text,
+        }, parent)
+        Translator:bind(t, text)
+        return t
+    end
+
+    -- Top command bar -------------------------------------------------------
+    local bar = pivot_frame({
+        Name = "CommandBar",
+        Size = UDim2.new(1, 0, 0, 48),
+        BackgroundTransparency = 1,
         LayoutOrder = 1,
     }, page)
-    pivot_corner(hero, 10)
-    pivot_stroke(hero, Color3.fromRGB(42, 42, 42), 0.35)
 
-    pivot_image({
-        Name = "Watermark",
-        AnchorPoint = Vector2.new(1, 0.5),
-        Position = UDim2.new(1, 18, 0.5, 6),
-        Size = UDim2.new(0, 150, 0, 150),
-        Image = PIVOT_LOGO,
-        ImageTransparency = 0.92,
-        ZIndex = 1,
-    }, hero)
     pivot_image({
         Name = "Logo",
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 18, 0.5, 0),
-        Size = UDim2.new(0, 52, 0, 52),
+        Position = UDim2.new(0, 2, 0.5, 0),
+        Size = UDim2.new(0, 34, 0, 34),
         Image = PIVOT_LOGO,
-    }, hero)
+    }, bar)
 
     local player = Players.LocalPlayer
     local display = player and player.DisplayName or "Player"
     local greeting = pivot_label({
-        Position = UDim2.new(0, 86, 0, 28),
-        Size = UDim2.new(1, -110, 0, 26),
+        Name = "Greeting",
+        Position = UDim2.new(0, 44, 0, 5),
+        Size = UDim2.new(0, 200, 0, 22),
         FontFace = PIVOT_FONT_BOLD,
-        TextSize = 20,
+        TextSize = 17,
         Text = pivot_greeting() .. ", " .. display,
         TextTruncate = Enum.TextTruncate.AtEnd,
-        ZIndex = 2,
-    }, hero)
+    }, bar)
     self._pivot_greeting = greeting
 
-    local pills = pivot_frame({
-        Position = UDim2.new(0, 86, 0, 64),
-        Size = UDim2.new(1, -100, 0, 26),
-        BackgroundTransparency = 1,
-        ZIndex = 2,
-    }, hero)
-    local pill_layout = Instance.new("UIListLayout")
-    pill_layout.FillDirection = Enum.FillDirection.Horizontal
-    pill_layout.Padding = UDim.new(0, 6)
-    pill_layout.SortOrder = Enum.SortOrder.LayoutOrder
-    pill_layout.VerticalAlignment = Enum.VerticalAlignment.Center
-    pill_layout.Parent = pills
-
-    local function pill(icon, text, order)
-        local b = pivot_button({
-            Size = UDim2.new(0, 0, 0, 24),
-            AutomaticSize = Enum.AutomaticSize.X,
-            BackgroundColor3 = Color3.fromRGB(30, 30, 30),
-            LayoutOrder = order,
-            ZIndex = 3,
-        }, pills)
-        pivot_corner(b, 1)
-        pivot_stroke(b, Color3.fromRGB(48, 48, 48), 0.35)
-        local p = Instance.new("UIPadding")
-        p.PaddingLeft = UDim.new(0, 9)
-        p.PaddingRight = UDim.new(0, 10)
-        p.Parent = b
-        local row = Instance.new("UIListLayout")
-        row.FillDirection = Enum.FillDirection.Horizontal
-        row.Padding = UDim.new(0, 6)
-        row.VerticalAlignment = Enum.VerticalAlignment.Center
-        row.SortOrder = Enum.SortOrder.LayoutOrder
-        row.Parent = b
-        pivot_image({
-            Size = UDim2.new(0, 12, 0, 12),
-            Image = icon,
-            ImageColor3 = Color3.fromRGB(170, 170, 170),
-            LayoutOrder = 1,
-            ZIndex = 4,
-        }, b)
-        local label = pivot_label({
-            Size = UDim2.new(0, 0, 1, 0),
-            AutomaticSize = Enum.AutomaticSize.X,
-            Text = text,
-            TextSize = 11,
-            TextColor3 = Color3.fromRGB(205, 205, 205),
-            LayoutOrder = 2,
-            ZIndex = 4,
-        }, b)
-        b.MouseEnter:Connect(function()
-            pivot_tween(b, { BackgroundColor3 = Color3.fromRGB(38, 38, 38) })
-        end)
-        b.MouseLeave:Connect(function()
-            pivot_tween(b, { BackgroundColor3 = Color3.fromRGB(30, 30, 30) })
-        end)
-        return b, label
-    end
-
-    local key_pill, key_pill_label = pill(PIVOT_ICON_SETTINGS, "No key", 1)
-    key_pill:FindFirstChildWhichIsA("ImageLabel").Image = PIVOT_ICON_KEYBOARD
-    self._pivot_key_pill = key_pill_label
-
-    local script_name = opts.Script or opts.script
-    local version = opts.Version or opts.version or opts.Build or opts.build
-    local version_text
-    if type(script_name) == "string" and script_name ~= "" then
-        version_text = "pivot: " .. script_name .. (version and (" " .. tostring(version)) or "")
-    else
+    local subtitle = pivot_label({
+        Name = "Subtitle",
+        Position = UDim2.new(0, 44, 0, 27),
+        Size = UDim2.new(0, 200, 0, 16),
+        TextSize = 11,
+        TextColor3 = Color3.fromRGB(140, 140, 140),
+        Text = hub_title,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, bar)
+    self._pivot_subtitle = subtitle
+    task.spawn(function()
         local place = pivot_place_name()
-        version_text = place and ("pivot: " .. place) or "Pivot"
-        if version then
-            version_text ..= " " .. tostring(version)
+        if place and pivot_alive(self) and subtitle.Parent then
+            subtitle.Text = hub_title .. "  ·  " .. place
         end
-    end
-    pill(PIVOT_LOGO, version_text, 2)
+    end)
 
+    -- Discord pill (right edge)
     local discord_url = (type(opts.Discord) == "string" and opts.Discord ~= "" and opts.Discord) or PIVOT_DISCORD_DEFAULT
-    local discord_pill = pill("rbxassetid://10723415903", "Discord", 3)
-    discord_pill.MouseButton1Click:Connect(function()
+    local discord = pivot_button({
+        Name = "Discord",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -2, 0.5, 0),
+        Size = UDim2.new(0, 0, 0, 32),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+    }, bar)
+    pivot_corner(discord, 8)
+    pivot_stroke(discord, Color3.fromRGB(36, 36, 36), 0)
+    local dp = Instance.new("UIPadding")
+    dp.PaddingLeft = UDim.new(0, 12)
+    dp.PaddingRight = UDim.new(0, 14)
+    dp.Parent = discord
+    local dl = Instance.new("UIListLayout")
+    dl.FillDirection = Enum.FillDirection.Horizontal
+    dl.Padding = UDim.new(0, 7)
+    dl.VerticalAlignment = Enum.VerticalAlignment.Center
+    dl.SortOrder = Enum.SortOrder.LayoutOrder
+    dl.Parent = discord
+    pivot_set_lucide(pivot_image({
+        Size = UDim2.new(0, 14, 0, 14),
+        ImageColor3 = Color3.fromRGB(180, 180, 180),
+        LayoutOrder = 1,
+    }, discord), "discord")
+    pivot_label({
+        Size = UDim2.new(0, 0, 1, 0),
+        AutomaticSize = Enum.AutomaticSize.X,
+        Text = "Discord",
+        TextSize = 12,
+        TextColor3 = Color3.fromRGB(215, 215, 215),
+        LayoutOrder = 2,
+    }, discord)
+    discord.MouseEnter:Connect(function()
+        pivot_tween(discord, { BackgroundColor3 = Color3.fromRGB(30, 30, 30) })
+    end)
+    discord.MouseLeave:Connect(function()
+        pivot_tween(discord, { BackgroundColor3 = Color3.fromRGB(22, 22, 22) })
+    end)
+    discord.MouseButton1Click:Connect(function()
         local copied = self:set_clipboard(discord_url)
         self.SendNotification({
             title = "Pivot",
@@ -7820,42 +7991,67 @@ function Library:_pivot_build_home()
         })
     end)
 
-    -- Search
+    -- Inline search, left of Discord
     local search = pivot_frame({
         Name = "Search",
-        Size = UDim2.new(1, 0, 0, 40),
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -100, 0.5, 0),
+        Size = UDim2.new(0, 136, 0, 32),
         BackgroundColor3 = Color3.fromRGB(22, 22, 22),
-        LayoutOrder = 2,
-    }, page)
-    pivot_corner(search, 10)
-    local search_stroke = pivot_stroke(search, Color3.fromRGB(42, 42, 42), 0.35)
-    pivot_image({
+    }, bar)
+    pivot_corner(search, 8)
+    local search_stroke = pivot_stroke(search, Color3.fromRGB(36, 36, 36), 0)
+    pivot_set_lucide(pivot_image({
         AnchorPoint = Vector2.new(0, 0.5),
-        Position = UDim2.new(0, 14, 0.5, 0),
-        Size = UDim2.new(0, 15, 0, 15),
-        Image = PIVOT_ICON_SEARCH,
+        Position = UDim2.new(0, 11, 0.5, 0),
+        Size = UDim2.new(0, 14, 0, 14),
         ImageColor3 = Color3.fromRGB(150, 150, 150),
-    }, search)
+    }, search), "search")
     local search_box = Instance.new("TextBox")
     search_box.BackgroundTransparency = 1
-    search_box.Position = UDim2.new(0, 38, 0, 0)
-    search_box.Size = UDim2.new(1, -50, 1, 0)
+    search_box.Position = UDim2.new(0, 30, 0, 0)
+    search_box.Size = UDim2.new(1, -36, 1, 0)
     search_box.FontFace = PIVOT_FONT_REG
     search_box.TextSize = 12
     search_box.TextColor3 = Color3.fromRGB(235, 235, 235)
     search_box.PlaceholderColor3 = Color3.fromRGB(120, 120, 120)
-    search_box.PlaceholderText = "Search features, settings and pages"
+    search_box.PlaceholderText = "Search features..."
     search_box.Text = ""
     search_box.ClearTextOnFocus = false
     search_box.TextXAlignment = Enum.TextXAlignment.Left
+    search_box.ClipsDescendants = true
     search_box.Parent = search
-    Translator:bind(search_box, "Search features, settings and pages", "PlaceholderText")
+    Translator:bind(search_box, "Search features...", "PlaceholderText")
     search_box.Focused:Connect(function()
         pivot_tween(search_stroke, { Color = Color3.fromRGB(80, 80, 80), Transparency = 0 })
     end)
     search_box.FocusLost:Connect(function()
-        pivot_tween(search_stroke, { Color = Color3.fromRGB(42, 42, 42), Transparency = 0.35 })
+        pivot_tween(search_stroke, { Color = Color3.fromRGB(36, 36, 36), Transparency = 0 })
     end)
+
+    local function fit_header()
+        local scale = self._container_uiscale and self._container_uiscale.Scale or 1
+        if scale <= 0 then
+            scale = 1
+        end
+        local right = (search.AbsolutePosition.X - bar.AbsolutePosition.X) / scale - 12
+        local width = math.max(80, right - 44)
+        greeting.Size = UDim2.new(0, width, 0, 22)
+        subtitle.Size = UDim2.new(0, width, 0, 16)
+    end
+    search:GetPropertyChangedSignal("AbsolutePosition"):Connect(fit_header)
+    bar:GetPropertyChangedSignal("AbsoluteSize"):Connect(fit_header)
+    task.defer(fit_header)
+
+    -- Keep the search clear of the Discord pill whatever its width.
+    local function place_search()
+        local w = discord.AbsoluteSize.X / pivot_scale(self)
+        if w > 0 then
+            search.Position = UDim2.new(1, -(w + 10), 0.5, 0)
+        end
+    end
+    discord:GetPropertyChangedSignal("AbsoluteSize"):Connect(place_search)
+    task.defer(place_search)
 
     local results = pivot_frame({
         Name = "SearchResults",
@@ -7863,10 +8059,10 @@ function Library:_pivot_build_home()
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundColor3 = Color3.fromRGB(20, 20, 20),
         Visible = false,
-        LayoutOrder = 3,
+        LayoutOrder = 2,
     }, page)
     pivot_corner(results, 10)
-    pivot_stroke(results, Color3.fromRGB(42, 42, 42), 0.35)
+    pivot_stroke(results, Color3.fromRGB(36, 36, 36), 0)
     local results_layout = Instance.new("UIListLayout")
     results_layout.SortOrder = Enum.SortOrder.LayoutOrder
     results_layout.Padding = UDim.new(0, 2)
@@ -7883,188 +8079,202 @@ function Library:_pivot_build_home()
         self:_pivot_search(search_box.Text)
     end)
 
-    -- Stats
-    local stats = pivot_frame({
-        Name = "Stats",
-        Size = UDim2.new(1, 0, 0, 68),
+    -- Bento grid --------------------------------------------------------------
+    local bento = pivot_frame({
+        Name = "Bento",
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
-        LayoutOrder = 4,
+        LayoutOrder = 3,
     }, page)
-    local stats_layout = Instance.new("UIListLayout")
-    stats_layout.FillDirection = Enum.FillDirection.Horizontal
-    stats_layout.Padding = UDim.new(0, 8)
-    stats_layout.SortOrder = Enum.SortOrder.LayoutOrder
-    stats_layout.Parent = stats
+    local bento_layout = Instance.new("UIListLayout")
+    bento_layout.FillDirection = Enum.FillDirection.Horizontal
+    bento_layout.Padding = UDim.new(0, 10)
+    bento_layout.SortOrder = Enum.SortOrder.LayoutOrder
+    bento_layout.Parent = bento
 
-    local function stat_card(title, icon, order)
-        local card = pivot_frame({
-            Size = UDim2.new(0.25, -6, 1, 0),
-            BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+    local function column(name, width, order)
+        local col = pivot_frame({
+            Name = name,
+            Size = UDim2.new(width, -5, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            BackgroundTransparency = 1,
             LayoutOrder = order,
-        }, stats)
-        pivot_corner(card, 9)
-        pivot_stroke(card, Color3.fromRGB(42, 42, 42), 0.35)
-        local t = pivot_label({
-            Position = UDim2.new(0, 12, 0, 10),
-            Size = UDim2.new(1, -40, 0, 14),
-            Text = title,
-            TextSize = 11,
-            TextColor3 = Color3.fromRGB(150, 150, 150),
-        }, card)
-        Translator:bind(t, title)
-        pivot_image({
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -12, 0, 10),
-            Size = UDim2.new(0, 14, 0, 14),
-            Image = icon,
-            ImageColor3 = Color3.fromRGB(140, 140, 140),
-        }, card)
-        return pivot_label({
-            Position = UDim2.new(0, 12, 0, 32),
-            Size = UDim2.new(1, -24, 0, 24),
-            FontFace = PIVOT_FONT_BOLD,
-            TextSize = 18,
-            Text = "—",
-        }, card)
+        }, bento)
+        local l = Instance.new("UIListLayout")
+        l.Padding = UDim.new(0, 10)
+        l.SortOrder = Enum.SortOrder.LayoutOrder
+        l.Parent = col
+        return col
     end
-    self._pivot_stat_time = stat_card("Playing for", PIVOT_ICON_CLOCK, 1)
-    self._pivot_stat_fps = stat_card("FPS", PIVOT_ICON_MONITOR, 2)
-    self._pivot_stat_ping = stat_card("Ping", PIVOT_ICON_PULSE, 3)
-    self._pivot_stat_players = stat_card("Players", PIVOT_ICON_USERS, 4)
+    local left_col = column("LeftColumn", 0.57, 1)
+    local right_col = column("RightColumn", 0.43, 2)
 
-    -- Overview
-    local overview = pivot_label({
-        Size = UDim2.new(1, 0, 0, 18),
+    -- Left 1: License & Session
+    local license = card("License", left_col, 1, 150)
+    pivot_image({
+        Name = "Watermark",
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, 26, 0.5, 10),
+        Size = UDim2.new(0, 128, 0, 128),
+        Image = PIVOT_LOGO,
+        ImageTransparency = 0.94,
+        ZIndex = 1,
+    }, license)
+    card_title("License", license)
+
+    local status = pivot_frame({
+        Name = "StatusPill",
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, -12, 0, 10),
+        Size = UDim2.new(0, 0, 0, 22),
+        AutomaticSize = Enum.AutomaticSize.X,
+        BackgroundColor3 = Color3.fromRGB(30, 30, 30),
+        ZIndex = 2,
+    }, license)
+    pivot_corner(status, 8)
+    pivot_stroke(status, Color3.fromRGB(44, 44, 44), 0)
+    local sp = Instance.new("UIPadding")
+    sp.PaddingLeft = UDim.new(0, 9)
+    sp.PaddingRight = UDim.new(0, 10)
+    sp.Parent = status
+    local sl = Instance.new("UIListLayout")
+    sl.FillDirection = Enum.FillDirection.Horizontal
+    sl.Padding = UDim.new(0, 6)
+    sl.VerticalAlignment = Enum.VerticalAlignment.Center
+    sl.SortOrder = Enum.SortOrder.LayoutOrder
+    sl.Parent = status
+    local status_dot = pivot_frame({
+        Name = "Dot",
+        Size = UDim2.new(0, 6, 0, 6),
+        BackgroundColor3 = Color3.fromRGB(120, 120, 120),
+        LayoutOrder = 1,
+        ZIndex = 3,
+    }, status)
+    pivot_circle(status_dot)
+    local status_label = pivot_label({
+        Name = "Status",
+        Size = UDim2.new(0, 0, 1, 0),
+        AutomaticSize = Enum.AutomaticSize.X,
+        Text = "No Key",
+        TextSize = 11,
         FontFace = PIVOT_FONT_SEMI,
-        TextSize = 12,
-        TextColor3 = Color3.fromRGB(170, 170, 170),
-        Text = "Overview",
-        LayoutOrder = 5,
-    }, page)
-    Translator:bind(overview, "Overview")
+        TextColor3 = Color3.fromRGB(215, 215, 215),
+        LayoutOrder = 2,
+        ZIndex = 3,
+    }, status)
+    self._pivot_key_pill = status_label
+    self._pivot_key_dot = status_dot
 
-    local cards = pivot_frame({
-        Name = "OverviewCards",
-        Size = UDim2.new(1, 0, 0, 104),
+    local metrics = pivot_frame({
+        Name = "Metrics",
+        Position = UDim2.new(0, 14, 0, 44),
+        Size = UDim2.new(1, -28, 0, 94),
         BackgroundTransparency = 1,
-        LayoutOrder = 6,
-    }, page)
-    local cards_layout = Instance.new("UIListLayout")
-    cards_layout.FillDirection = Enum.FillDirection.Horizontal
-    cards_layout.Padding = UDim.new(0, 8)
-    cards_layout.SortOrder = Enum.SortOrder.LayoutOrder
-    cards_layout.Parent = cards
-
-    local function overview_card(title, order)
-        local card = pivot_frame({
-            Size = UDim2.new(1 / 3, -6, 1, 0),
-            BackgroundColor3 = Color3.fromRGB(22, 22, 22),
-            LayoutOrder = order,
-        }, cards)
-        pivot_corner(card, 9)
-        pivot_stroke(card, Color3.fromRGB(42, 42, 42), 0.35)
-        local t = pivot_label({
-            Position = UDim2.new(0, 12, 0, 10),
-            Size = UDim2.new(0.5, -12, 0, 16),
-            Text = title,
-            TextSize = 12,
-            TextColor3 = Color3.fromRGB(160, 160, 160),
-        }, card)
-        Translator:bind(t, title)
-        local big = pivot_label({
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -12, 0, 8),
-            Size = UDim2.new(0.55, 0, 0, 20),
-            FontFace = PIVOT_FONT_BOLD,
-            TextSize = 16,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            Text = "—",
-            TextTruncate = Enum.TextTruncate.AtEnd,
-        }, card)
-        return card, big
-    end
-
-    local function detail_row(card, label_text, y)
+        ZIndex = 2,
+    }, license)
+    local function metric(label_text, col, row)
+        local x = col == 0 and UDim2.new(0, 0, 0, row * 48) or UDim2.new(0.5, 8, 0, row * 48)
+        local cell = pivot_frame({
+            Name = label_text,
+            Position = x,
+            Size = UDim2.new(0.5, -8, 0, 42),
+            BackgroundTransparency = 1,
+            ZIndex = 2,
+        }, metrics)
         local l = pivot_label({
-            Position = UDim2.new(0, 12, 0, y),
-            Size = UDim2.new(0.45, -12, 0, 16),
+            Size = UDim2.new(1, 0, 0, 14),
             Text = label_text,
             TextSize = 11,
             TextColor3 = Color3.fromRGB(140, 140, 140),
-        }, card)
+            ZIndex = 2,
+        }, cell)
         Translator:bind(l, label_text)
         return pivot_label({
-            AnchorPoint = Vector2.new(1, 0),
-            Position = UDim2.new(1, -12, 0, y),
-            Size = UDim2.new(0.55, 0, 0, 16),
-            TextSize = 11,
-            TextXAlignment = Enum.TextXAlignment.Right,
-            TextColor3 = Color3.fromRGB(215, 215, 215),
+            Name = "Value",
+            Position = UDim2.new(0, 0, 0, 17),
+            Size = UDim2.new(1, 0, 0, 22),
+            FontFace = PIVOT_FONT_BOLD,
+            TextSize = 15,
             Text = "—",
             TextTruncate = Enum.TextTruncate.AtEnd,
-        }, card)
+            ZIndex = 2,
+        }, cell)
     end
-
-    local key_card, key_big = overview_card("Key", 1)
-    self._pivot_key_big = key_big
-    self._pivot_key_plan = detail_row(key_card, "Plan", 50)
-    self._pivot_key_ends = detail_row(key_card, "Ends", 72)
-
-    local feat_card, feat_big = overview_card("Features", 2)
-    self._pivot_feat_big = feat_big
-    self._pivot_feat_exec = detail_row(feat_card, "Executor", 50)
+    self._pivot_key_plan = metric("Plan", 0, 0)
+    self._pivot_key_ends = metric("Expires", 1, 0)
+    self._pivot_feat_exec = metric("Executor", 0, 1)
     self._pivot_feat_exec.Text = pivot_executor()
-    self._pivot_feat_tabs = detail_row(feat_card, "Tabs", 72)
+    self._pivot_stat_time = metric("Session", 1, 1)
+    self._pivot_stat_time.Text = "0:00"
 
-    local cfg_card = pivot_frame({
-        Size = UDim2.new(1 / 3, -6, 1, 0),
-        BackgroundColor3 = Color3.fromRGB(22, 22, 22),
-        LayoutOrder = 3,
-    }, cards)
-    pivot_corner(cfg_card, 9)
-    pivot_stroke(cfg_card, Color3.fromRGB(42, 42, 42), 0.35)
+    -- Left 2: Quick Configs
+    local configs = card("QuickConfigs", left_col, 2, 124)
+    card_title("Quick Configs", configs, "save")
     self._pivot_cfg_title = pivot_label({
-        Position = UDim2.new(0, 12, 0, 12),
-        Size = UDim2.new(1, -24, 0, 18),
+        Name = "ConfigName",
+        Position = UDim2.new(0, 14, 0, 38),
+        Size = UDim2.new(1, -28, 0, 20),
         FontFace = PIVOT_FONT_SEMI,
-        TextSize = 13,
-        Text = "No config yet",
+        TextSize = 14,
+        Text = "No config saved yet",
         TextTruncate = Enum.TextTruncate.AtEnd,
-    }, cfg_card)
-    local cfg_sub = pivot_label({
-        Position = UDim2.new(0, 12, 0, 32),
-        Size = UDim2.new(1, -24, 0, 14),
-        Text = "Save your setup with one click",
-        TextSize = 10,
+    }, configs)
+    self._pivot_cfg_sub = pivot_label({
+        Name = "ConfigSub",
+        Position = UDim2.new(0, 14, 0, 58),
+        Size = UDim2.new(1, -28, 0, 14),
+        Text = "",
+        TextSize = 11,
         TextColor3 = Color3.fromRGB(140, 140, 140),
         TextTruncate = Enum.TextTruncate.AtEnd,
-    }, cfg_card)
-    Translator:bind(cfg_sub, "Save your setup with one click")
-    local all_btn = pivot_button({
-        Position = UDim2.new(0, 12, 1, -36),
-        Size = UDim2.new(0.5, -16, 0, 26),
+    }, configs)
+
+    local actions = pivot_frame({
+        Name = "Actions",
+        Position = UDim2.new(0, 14, 1, -42),
+        Size = UDim2.new(1, -28, 0, 30),
         BackgroundTransparency = 1,
-        Text = "All configs  ›",
-        TextSize = 11,
-        TextColor3 = Color3.fromRGB(170, 170, 170),
-        TextXAlignment = Enum.TextXAlignment.Left,
-    }, cfg_card)
-    all_btn.MouseButton1Click:Connect(function()
+    }, configs)
+    local actions_layout = Instance.new("UIListLayout")
+    actions_layout.FillDirection = Enum.FillDirection.Horizontal
+    actions_layout.Padding = UDim.new(0, 8)
+    actions_layout.SortOrder = Enum.SortOrder.LayoutOrder
+    actions_layout.Parent = actions
+
+    local function action(text, order, primary)
+        local b = pivot_button({
+            Name = text,
+            Size = UDim2.new(1 / 3, -16 / 3, 1, 0),
+            BackgroundColor3 = primary and Color3.fromRGB(235, 235, 235) or Color3.fromRGB(28, 28, 28),
+            Text = text,
+            TextSize = 12,
+            FontFace = PIVOT_FONT_SEMI,
+            TextColor3 = primary and Color3.fromRGB(18, 18, 18) or Color3.fromRGB(220, 220, 220),
+            LayoutOrder = order,
+        }, actions)
+        pivot_corner(b, 8)
+        if not primary then
+            pivot_stroke(b, Color3.fromRGB(44, 44, 44), 0)
+        end
+        Translator:bind(b, text)
+        b.MouseEnter:Connect(function()
+            pivot_tween(b, { BackgroundColor3 = primary and Color3.fromRGB(255, 255, 255) or Color3.fromRGB(36, 36, 36) })
+        end)
+        b.MouseLeave:Connect(function()
+            pivot_tween(b, { BackgroundColor3 = primary and Color3.fromRGB(235, 235, 235) or Color3.fromRGB(28, 28, 28) })
+        end)
+        return b
+    end
+    local save_btn = action("Save", 1, true)
+    local load_btn = action("Load", 2, false)
+    local manage_btn = action("Manage", 3, false)
+
+    local function open_configs()
         self:_pivot_open_settings(true)
-    end)
-    local quick_save = pivot_button({
-        AnchorPoint = Vector2.new(1, 1),
-        Position = UDim2.new(1, -12, 1, -10),
-        Size = UDim2.new(0, 64, 0, 26),
-        BackgroundColor3 = Color3.fromRGB(235, 235, 235),
-        TextColor3 = Color3.fromRGB(18, 18, 18),
-        Text = "Save",
-        TextSize = 11,
-    }, cfg_card)
-    pivot_corner(quick_save, 6)
-    Translator:bind(quick_save, "Save")
-    quick_save.MouseButton1Click:Connect(function()
-        self:_pivot_open_settings(true)
+    end
+    save_btn.MouseButton1Click:Connect(function()
+        open_configs()
         if self._pivot_name_box then
             if self._pivot_active_config and self._pivot_name_box.Text == "" then
                 self._pivot_name_box.Text = self._pivot_active_config
@@ -8072,6 +8282,107 @@ function Library:_pivot_build_home()
             self._pivot_name_box:CaptureFocus()
         end
     end)
+    load_btn.MouseButton1Click:Connect(function()
+        local active = self._pivot_active_config or self._pivot_selected_config
+        if type(active) == "string" and active ~= "" and table.find(self:get_named_config_names(), active) then
+            local ok = self:load_named_config(active)
+            self.SendNotification({
+                title = "Pivot",
+                text = ok and ("Loaded config \"" .. active .. "\".") or ("Could not load \"" .. active .. "\"."),
+                type = ok and "success" or "error",
+                duration = 3,
+            })
+        else
+            open_configs()
+        end
+    end)
+    manage_btn.MouseButton1Click:Connect(open_configs)
+
+    -- Right 1: Live Telemetry
+    local telemetry = card("Telemetry", right_col, 1, 190)
+    card_title("Live Telemetry", telemetry, "activity")
+    local function tele_row(label_text, icon, index)
+        local y = 42 + (index - 1) * 30
+        local row = pivot_frame({
+            Name = label_text,
+            Position = UDim2.new(0, 14, 0, y),
+            Size = UDim2.new(1, -28, 0, 24),
+            BackgroundTransparency = 1,
+        }, telemetry)
+        pivot_set_lucide(pivot_image({
+            AnchorPoint = Vector2.new(0, 0.5),
+            Position = UDim2.new(0, 0, 0.5, 0),
+            Size = UDim2.new(0, 14, 0, 14),
+            ImageColor3 = Color3.fromRGB(150, 150, 150),
+        }, row), icon)
+        local l = pivot_label({
+            Position = UDim2.new(0, 22, 0, 0),
+            Size = UDim2.new(0.5, -22, 1, 0),
+            Text = label_text,
+            TextSize = 12,
+            TextColor3 = Color3.fromRGB(165, 165, 165),
+        }, row)
+        Translator:bind(l, label_text)
+        return pivot_label({
+            Name = "Value",
+            AnchorPoint = Vector2.new(1, 0),
+            Position = UDim2.new(1, 0, 0, 0),
+            Size = UDim2.new(0.5, 0, 1, 0),
+            FontFace = PIVOT_FONT_BOLD,
+            TextSize = 13,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            Text = "—",
+        }, row)
+    end
+    self._pivot_stat_fps = tele_row("FPS", "gauge", 1)
+    self._pivot_stat_ping = tele_row("Ping", "wifi", 2)
+    self._pivot_stat_players = tele_row("Players", "users", 3)
+    self._pivot_feat_big = tele_row("Features", "sliders", 4)
+
+    local track = pivot_frame({
+        Name = "FeatureTrack",
+        Position = UDim2.new(0, 14, 1, -16),
+        Size = UDim2.new(1, -28, 0, 3),
+        BackgroundColor3 = Color3.fromRGB(36, 36, 36),
+    }, telemetry)
+    pivot_circle(track)
+    local fill = pivot_frame({
+        Name = "FeatureFill",
+        Size = UDim2.new(0, 0, 1, 0),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+    }, track)
+    pivot_circle(fill)
+    self._pivot_feat_fill = fill
+
+    -- Right 2: Quick Jump
+    local jump = pivot_frame({
+        Name = "QuickJump",
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundColor3 = Color3.fromRGB(22, 22, 22),
+        LayoutOrder = 2,
+    }, right_col)
+    pivot_corner(jump, 10)
+    pivot_stroke(jump, Color3.fromRGB(36, 36, 36), 0)
+    local jump_layout = Instance.new("UIListLayout")
+    jump_layout.Padding = UDim.new(0, 2)
+    jump_layout.SortOrder = Enum.SortOrder.LayoutOrder
+    jump_layout.Parent = jump
+    local jump_pad = Instance.new("UIPadding")
+    jump_pad.PaddingTop = UDim.new(0, 6)
+    jump_pad.PaddingBottom = UDim.new(0, 8)
+    jump_pad.PaddingLeft = UDim.new(0, 8)
+    jump_pad.PaddingRight = UDim.new(0, 8)
+    jump_pad.Parent = jump
+    local jump_header = pivot_frame({
+        Name = "Header",
+        Size = UDim2.new(1, 0, 0, 32),
+        BackgroundTransparency = 1,
+        LayoutOrder = 0,
+    }, jump)
+    card_title("Quick Jump", jump_header, "compass")
+    self._pivot_jump_list = jump
+    self._pivot_jump_rows = {}
 
     -- Changelog, only when the script passes real entries
     local changelog = opts.Changelog or opts.changelog
@@ -8081,10 +8392,10 @@ function Library:_pivot_build_home()
             Size = UDim2.new(1, 0, 0, 0),
             AutomaticSize = Enum.AutomaticSize.Y,
             BackgroundColor3 = Color3.fromRGB(22, 22, 22),
-            LayoutOrder = 7,
+            LayoutOrder = 4,
         }, page)
-        pivot_corner(cl, 9)
-        pivot_stroke(cl, Color3.fromRGB(42, 42, 42), 0.35)
+        pivot_corner(cl, 10)
+        pivot_stroke(cl, Color3.fromRGB(36, 36, 36), 0)
         local cl_layout = Instance.new("UIListLayout")
         cl_layout.SortOrder = Enum.SortOrder.LayoutOrder
         cl_layout.Padding = UDim.new(0, 4)
@@ -8121,8 +8432,96 @@ function Library:_pivot_build_home()
     end
 
     self:_pivot_refresh_home_config()
+    self:_pivot_refresh_jump()
     self:_pivot_start_stats()
     self:_pivot_fetch_key()
+end
+
+-- Quick Jump rows mirror the script's real tabs (everything except Home).
+function Library:_pivot_refresh_jump()
+    local list = self._pivot_jump_list
+    if not list or not list.Parent then
+        return
+    end
+    self._pivot_jump_rows = self._pivot_jump_rows or {}
+    local order = 0
+    for _, tab in ipairs(self._tabs_list or {}) do
+        if tab ~= self._pivot_home and tab.tab_btn then
+            order += 1
+            local row = self._pivot_jump_rows[tab]
+            if not row then
+                local button = pivot_button({
+                    Name = "Jump_" .. tostring(tab.title),
+                    Size = UDim2.new(1, 0, 0, 32),
+                    BackgroundColor3 = Color3.fromRGB(30, 30, 30),
+                    BackgroundTransparency = 1,
+                }, list)
+                pivot_corner(button, 8)
+                local icon = pivot_image({
+                    Name = "Icon",
+                    AnchorPoint = Vector2.new(0, 0.5),
+                    Position = UDim2.new(0, 8, 0.5, 0),
+                    Size = UDim2.new(0, 15, 0, 15),
+                    ImageColor3 = Color3.fromRGB(175, 175, 175),
+                }, button)
+                local src = tab.tab_btn:FindFirstChild("Icon")
+                if src then
+                    icon.Image = src.Image
+                    icon.ImageRectOffset = src.ImageRectOffset
+                    icon.ImageRectSize = src.ImageRectSize
+                end
+                pivot_label({
+                    Name = "Title",
+                    Position = UDim2.new(0, 31, 0, 0),
+                    Size = UDim2.new(1, -70, 1, 0),
+                    Text = tab.title or "",
+                    TextSize = 12,
+                    TextColor3 = Color3.fromRGB(215, 215, 215),
+                    TextTruncate = Enum.TextTruncate.AtEnd,
+                }, button)
+                local count = pivot_label({
+                    Name = "Count",
+                    AnchorPoint = Vector2.new(1, 0.5),
+                    Position = UDim2.new(1, -8, 0.5, 0),
+                    Size = UDim2.new(0, 18, 0, 16),
+                    AutomaticSize = Enum.AutomaticSize.X,
+                    BackgroundTransparency = 0,
+                    BackgroundColor3 = Color3.fromRGB(34, 34, 34),
+                    FontFace = PIVOT_FONT_SEMI,
+                    TextSize = 10,
+                    TextColor3 = Color3.fromRGB(200, 200, 200),
+                    TextXAlignment = Enum.TextXAlignment.Center,
+                    Text = "0",
+                }, button)
+                pivot_corner(count, 5)
+                local cp = Instance.new("UIPadding")
+                cp.PaddingLeft = UDim.new(0, 6)
+                cp.PaddingRight = UDim.new(0, 6)
+                cp.Parent = count
+                button.MouseEnter:Connect(function()
+                    pivot_tween(button, { BackgroundTransparency = 0 })
+                end)
+                button.MouseLeave:Connect(function()
+                    pivot_tween(button, { BackgroundTransparency = 1 })
+                end)
+                button.MouseButton1Click:Connect(function()
+                    if self._pivot_settings_open then
+                        self:_pivot_open_settings(false)
+                    end
+                    self:update_tabs(tab.tab_btn)
+                    self:update_sections(tab.left, tab.right)
+                end)
+                row = { button = button, count = count }
+                self._pivot_jump_rows[tab] = row
+            end
+            row.button.LayoutOrder = order
+            local badge = tab._pivot_badge
+            local text = (badge and badge.Visible) and badge.Text or "0"
+            if row.count.Text ~= text then
+                row.count.Text = text
+            end
+        end
+    end
 end
 
 function Library:_pivot_refresh_home_config()
@@ -8131,14 +8530,31 @@ function Library:_pivot_refresh_home_config()
         return
     end
     local active = self._pivot_active_config
+    local names = self:get_named_config_names()
     if not active and self._pivot_meta and type(self._pivot_meta.active) == "string" then
-        local names = self:get_named_config_names()
         if table.find(names, self._pivot_meta.active) then
             active = self._pivot_meta.active
             self._pivot_active_config = active
         end
     end
-    label.Text = active or "No config yet"
+    if active and not table.find(names, active) then
+        active = nil
+    end
+    label.Text = active or "No config saved yet"
+    local sub = self._pivot_cfg_sub
+    if sub then
+        local count = #names
+        if count == 0 then
+            sub.Text = "Save your current setup to reuse it later"
+        else
+            local autoload = self._pivot_meta and self._pivot_meta.autoload
+            local text = count == 1 and "1 saved config" or (count .. " saved configs")
+            if type(autoload) == "string" and autoload ~= "" and table.find(names, autoload) then
+                text = text .. "  ·  Autoload: " .. autoload
+            end
+            sub.Text = text
+        end
+    end
 end
 
 function Library:_pivot_start_stats()
@@ -8181,12 +8597,30 @@ function Library:_pivot_start_stats()
         end
         self:_pivot_update_badges()
         self:_pivot_update_features()
+        self:_pivot_refresh_jump()
     end)
 end
 
 function Library:_pivot_set_key_display(pill, big, plan, ends)
     if self._pivot_key_pill then
-        self._pivot_key_pill.Text = pill
+        local status_text = pill
+        if pill == "No key" then
+            status_text = "No Key"
+        elseif pill ~= "Lifetime" and pill ~= "Checking" and pill ~= "Expired" and pill ~= "Banned"
+            and pill ~= "Not found" and pill ~= "Offline" and pill ~= "Inactive" then
+            status_text = "Active"
+        end
+        self._pivot_key_pill.Text = status_text
+        local dot = self._pivot_key_dot
+        if dot then
+            local color = Color3.fromRGB(120, 120, 120)
+            if status_text == "Lifetime" or status_text == "Active" then
+                color = Color3.fromRGB(255, 255, 255)
+            elseif status_text == "Expired" or status_text == "Banned" or status_text == "Not found" then
+                color = Color3.fromRGB(200, 90, 90)
+            end
+            dot.BackgroundColor3 = color
+        end
     end
     if self._pivot_key_big then
         self._pivot_key_big.Text = big
@@ -8197,6 +8631,62 @@ function Library:_pivot_set_key_display(pill, big, plan, ends)
     if self._pivot_key_ends then
         self._pivot_key_ends.Text = ends
     end
+end
+
+local PIVOT_LUARMOR_SDK = "https://sdkapi-public.luarmor.net/library.lua"
+local PIVOT_LUARMOR_SCRIPT_ID = "030c18901831a9df3ddf3b8bce0bf9cb"
+
+-- Fallback for keys pivot-keys does not know: Luarmor's public SDK, same check the loader uses.
+local function pivot_luarmor_status(key)
+    local ok, status = pcall(function()
+        local api = loadstring(game:HttpGet(PIVOT_LUARMOR_SDK))()
+        api.script_id = PIVOT_LUARMOR_SCRIPT_ID
+        return api.check_key(key)
+    end)
+    if ok and type(status) == "table" then
+        return status
+    end
+    return nil
+end
+
+function Library:_pivot_apply_luarmor(key, fallback_pill)
+    local status = pivot_luarmor_status(key)
+    if not pivot_alive(self) then
+        return
+    end
+    if not status then
+        self:_pivot_set_key_display(fallback_pill, fallback_pill, "—", "—")
+        return
+    end
+    local code = status.code
+    if code == "KEY_VALID" then
+        local data = type(status.data) == "table" and status.data or {}
+        local expire = tonumber(data.auth_expire) or 0
+        local note = type(data.note) == "string" and data.note or ""
+        if expire <= 0 then
+            self:_pivot_set_key_display("Lifetime", "Lifetime", "Lifetime", "Never")
+            return
+        end
+        local plan = (note == "" or note == "Ad Reward") and "Free / Ad Key" or "Timed"
+        local remaining = expire - os.time()
+        if remaining <= 0 then
+            self:_pivot_set_key_display("Expired", "Expired", plan, os.date("%d %b %Y", expire))
+            return
+        end
+        local left = pivot_remaining(remaining)
+        self:_pivot_set_key_display(left, left, plan, os.date("%d %b %Y", expire))
+        return
+    elseif code == "KEY_EXPIRED" then
+        self:_pivot_set_key_display("Expired", "Expired", "—", "—")
+        return
+    elseif code == "KEY_BANNED" then
+        self:_pivot_set_key_display("Banned", "Banned", "—", "—")
+        return
+    elseif code == "KEY_INCORRECT" or code == "KEY_INVALID" then
+        self:_pivot_set_key_display("Not found", "Not found", "None", "—")
+        return
+    end
+    self:_pivot_set_key_display(fallback_pill, fallback_pill, "—", "—")
 end
 
 function Library:_pivot_fetch_key()
@@ -8222,11 +8712,11 @@ function Library:_pivot_fetch_key()
             end
         end
         if not data then
-            self:_pivot_set_key_display("Offline", "Offline", "—", "—")
+            self:_pivot_apply_luarmor(key, "Offline")
             return
         end
         if data.found == false or data.status == "not_found" then
-            self:_pivot_set_key_display("Not found", "Not found", "None", "—")
+            self:_pivot_apply_luarmor(key, "Not found")
             return
         end
         local plan = type(data.plan) == "string" and data.plan or "—"
@@ -8392,7 +8882,12 @@ end
 function Library:_pivot_attach_tab(manager, info, button)
     table.insert(self._pivot_tabs, info)
     button.AutoButtonColor = false
-    button.Size = UDim2.new(0, 129, 0, 34)
+    button.Size = UDim2.new(0, 129, 0, 38)
+    -- The legacy "visuals"/"eye" asset now renders as a download arrow; use the real Lucide eye.
+    local tab_icon = button:FindFirstChild("Icon")
+    if tab_icon and tab_icon.Image == "rbxassetid://10723415205" then
+        pivot_set_lucide(tab_icon, "eye")
+    end
     local corner = button:FindFirstChildWhichIsA("UICorner")
     if corner then
         corner.CornerRadius = UDim.new(0, 8)
@@ -8425,6 +8920,10 @@ function Library:_pivot_attach_tab(manager, info, button)
     button.MouseButton1Click:Connect(function()
         if self._pivot_settings_open then
             self:_pivot_open_settings(false)
+            if info.left and info.right then
+                self:update_tabs(button)
+                self:update_sections(info.left, info.right)
+            end
         end
     end)
     if self._pivot_home and info ~= self._pivot_home and self._pivot_home_selected_once ~= true then
@@ -8484,14 +8983,11 @@ function Library:_pivot_update_features()
     if self._pivot_feat_big then
         self._pivot_feat_big.Text = tostring(self._pivot_enabled or 0) .. " / " .. tostring(self._pivot_total or 0)
     end
-    if self._pivot_feat_tabs then
-        local n = 0
-        for _, tab in ipairs(self._tabs_list or {}) do
-            if tab ~= self._pivot_home then
-                n += 1
-            end
-        end
-        self._pivot_feat_tabs.Text = tostring(n)
+    local fill = self._pivot_feat_fill
+    if fill then
+        local total = self._pivot_total or 0
+        local ratio = total > 0 and math.clamp((self._pivot_enabled or 0) / total, 0, 1) or 0
+        pivot_tween(fill, { Size = UDim2.new(ratio, 0, 1, 0) }, PIVOT_TWEEN_MED)
     end
 end
 
@@ -8609,9 +9105,11 @@ function Library:_pivot_attach_module(manager, frame, header, options, toggle, s
                 AnchorPoint = Vector2.new(1, 0.5),
                 Position = UDim2.new(1, -40, 0.5, 0),
                 Size = UDim2.new(0, 20, 0, 20),
+                BackgroundColor3 = Color3.fromRGB(32, 32, 32),
                 BackgroundTransparency = 1,
                 ZIndex = 3,
             }, main_row)
+            pivot_corner(gear, 5)
             local gear_icon = pivot_image({
                 AnchorPoint = Vector2.new(0.5, 0.5),
                 Position = UDim2.new(0.5, 0, 0.5, 0),
@@ -8620,14 +9118,31 @@ function Library:_pivot_attach_module(manager, frame, header, options, toggle, s
                 ImageColor3 = Color3.fromRGB(150, 150, 150),
                 ZIndex = 4,
             }, gear)
+            pivot_set_lucide(gear_icon, "settings")
+            -- Sit the gear left of the row's keybind box (box right edge is 36px from the row right).
             local keybind_box = main_row:FindFirstChild("KeybindBox")
+            local title_label = main_row:FindFirstChild("TitleLabel")
+            local function place_gear()
+                local kb_width = 24
+                if keybind_box then
+                    kb_width = keybind_box.Size.X.Offset > 0 and keybind_box.Size.X.Offset or 24
+                end
+                local right = keybind_box and (36 + kb_width + 6) or 36
+                gear.Position = UDim2.new(1, -right, 0.5, 0)
+                if title_label then
+                    title_label.Size = UDim2.new(1, -(right + 20 + 8), 1, 0)
+                end
+            end
+            place_gear()
             if keybind_box then
-                gear.Position = UDim2.new(1, -(keybind_box.AbsoluteSize.X > 0 and 44 or 44), 0.5, 0)
+                keybind_box:GetPropertyChangedSignal("Size"):Connect(place_gear)
             end
             gear.MouseEnter:Connect(function()
+                pivot_tween(gear, { BackgroundTransparency = 0 })
                 pivot_tween(gear_icon, { ImageColor3 = Color3.fromRGB(255, 255, 255) })
             end)
             gear.MouseLeave:Connect(function()
+                pivot_tween(gear, { BackgroundTransparency = 1 })
                 if not open then
                     pivot_tween(gear_icon, { ImageColor3 = Color3.fromRGB(150, 150, 150) })
                 end
@@ -8739,7 +9254,7 @@ function Library:_pivot_drop_line()
         Visible = false,
         ZIndex = 20,
     }, self._pivot_refs.handler)
-    pivot_corner(line, 1)
+    pivot_corner(line, 2)
     self._pivot_line = line
     return line
 end
